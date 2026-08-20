@@ -819,6 +819,7 @@ function syncAsteroids(hostAsteroids) {
     var tier = ad.t;
     if (i < asteroids.length) {
       var a = asteroids[i];
+      a._prevTheta = a.theta; a._prevPhi = a.phi;
       a.theta = ad.θ; a.phi = ad.φ; a.tier = tier;
       a.vTheta = ad.vθ || 0; a.vPhi = ad.vφ || 0;
       a.radius = SIZES[tier];
@@ -832,7 +833,8 @@ function syncAsteroids(hostAsteroids) {
       mesh.material.color.setHex(quadrantColor(ad.θ, ad.φ));
       surfacePoint(ad.θ, ad.φ, _pos);
       mesh.position.copy(_pos);
-      var na = { theta: ad.θ, phi: ad.φ, vTheta: ad.vθ || 0, vPhi: ad.vφ || 0, tier: tier, radius: SIZES[tier], mesh: mesh,
+      var na = { theta: ad.θ, phi: ad.φ, _prevTheta: ad.θ, _prevPhi: ad.φ,
+        vTheta: ad.vθ || 0, vPhi: ad.vφ || 0, tier: tier, radius: SIZES[tier], mesh: mesh,
         spinAxis: new THREE.Vector3(0,1,0), spinSpeed: 0.5 };
       asteroids.push(na);
       scene.add(mesh);
@@ -899,13 +901,14 @@ function handleClientMessage(msg) {
         var bd = msg.bs[bi];
         if (bi < bullets.length) {
           var b = bullets[bi];
+          b._prevTheta = b.theta; b._prevPhi = b.phi;
           b.theta = bd.θ; b.phi = bd.φ; b.heading = bd.h;
           b.owner = bd.o; b.firework = !!bd.fw;
           b.life = BULLET_LIFE;
-          placeOriented(b.mesh, b);
         } else {
           var nb = {
             theta: bd.θ, phi: bd.φ, heading: bd.h,
+            _prevTheta: bd.θ, _prevPhi: bd.φ,
             life: BULLET_LIFE,
             mesh: new THREE.LineSegments(bulletWire, bulletMat),
             firework: !!bd.fw,
@@ -932,16 +935,15 @@ function handleClientMessage(msg) {
     for (var i = 0; i < msg.ps.length; i++) {
       var p = msg.ps[i];
       if (p.n === MP.playerName) {
-        G.theta = p.θ; G.phi = p.φ; G.heading = p.h; G.bank = p.b;
         G.score = p.s; G.lives = p.l; G.shieldHits = p.sh; G.health = p.hp;
         if (p.pt !== undefined) G.tripleTimer = p.pt;
         if (p.ps2 !== undefined) G.speedTimer = p.ps2;
         if (p.pr !== undefined) G.rapidTimer = p.pr;
         if (p.pw !== undefined) G.fireworkTimer = p.pw;
+        G._hostTheta = p.θ; G._hostPhi = p.φ; G._hostHeading = p.h;
         shipMesh.visible = p.v;
-        if (!p.v) { shipMesh.visible = false; G.respawnTimer = Math.max(G.respawnTimer, 0.1); }
+        if (!p.v && G.respawnTimer <= 0) { shipMesh.visible = false; G.respawnTimer = 2.5; }
         if (p.v && G.respawnTimer > 0) { G.respawnTimer = 0; respawnShip(); }
-        if (engineMesh) engineMesh.visible = p.e;
       } else {
         ensureRemotePlayer(p);
         var rp = MP.remotePlayers[p.n];
@@ -1046,16 +1048,25 @@ function processRemoteInput(dt) {
   }
 }
 
+var _lastInputSent = '';
+var _lastInputTime = 0;
+const INPUT_SEND_RATE = 50;
+
 function sendClientInput() {
   if (!MP.dc || MP.dc.readyState !== 'open') return;
-  MP.dc.send(JSON.stringify({
+  var inp = JSON.stringify({
     t: 'i',
     l: !!(keys.ArrowLeft || keys.a),
     r: !!(keys.ArrowRight || keys.d),
     u: !!(keys.ArrowUp || keys.w),
     f: !!keys[' '],
     n: MP.playerName,
-  }));
+  });
+  var now = performance.now();
+  if (inp === _lastInputSent && now - _lastInputTime < INPUT_SEND_RATE) return;
+  _lastInputSent = inp;
+  _lastInputTime = now;
+  MP.dc.send(inp);
 }
 
 // ---------------------------------------------------------------------------
@@ -1874,17 +1885,22 @@ function updateAsteroids(dt) {
 }
 
 function clientInterpolate(dt) {
+  var lerp = Math.min(1, dt * 10);
   for (var i = 0; i < bullets.length; i++) {
     var b = bullets[i];
-    b.theta += Math.sin(b.heading) * BULLET_SPEED * dt * SHAPE.speed;
-    b.phi += Math.cos(b.heading) * BULLET_SPEED * dt * SHAPE.speed;
+    if (b._prevTheta !== undefined) {
+      b.theta = b._prevTheta + (b.theta - b._prevTheta) * lerp;
+      b.phi = b._prevPhi + (b.phi - b._prevPhi) * lerp;
+    }
     wrapBody(b);
     placeOriented(b.mesh, b);
   }
   for (var i = 0; i < asteroids.length; i++) {
     var a = asteroids[i];
-    a.theta += a.vTheta * dt * SHAPE.speed;
-    a.phi += a.vPhi * dt * SHAPE.speed;
+    if (a._prevTheta !== undefined) {
+      a.theta = a._prevTheta + (a.theta - a._prevTheta) * lerp;
+      a.phi = a._prevPhi + (a.phi - a._prevPhi) * lerp;
+    }
     wrapBody(a);
     a.mesh.material.color.setHex(quadrantColor(a.theta, a.phi));
     surfacePoint(a.theta, a.phi, _pos);
@@ -2134,10 +2150,7 @@ function update(dt) {
 
   if (MP.role === 'client') {
     if (G.msgTimer > 0) { G.msgTimer -= dt; if (G.msgTimer <= 0) { G.msg = ''; } }
-    var clientFiring = !!(keys[' '] || keys.space);
-    if (clientFiring && G.fireCd <= 0 && G.respawnTimer <= 0) {
-      Audio.shoot();
-    }
+    if (G.fireCd > 0) G.fireCd -= dt;
     sendClientInput();
     if (G.respawnTimer > 0) {
       G.respawnTimer -= dt;
@@ -2176,6 +2189,12 @@ function update(dt) {
       G.theta += G.vTheta * dt;
       G.phi += G.vPhi * dt;
       wrapBody(G);
+      if (G._hostTheta !== undefined) {
+        var corr = Math.min(1, dt * 6);
+        G.theta += wrapAngle(G._hostTheta - G.theta) * corr;
+        G.phi += (G._hostPhi - G.phi) * corr;
+        G.heading += wrapAngle(G._hostHeading - G.heading) * corr;
+      }
       G.fireCd -= dt;
       placeOriented(shipMesh, G);
       engineMesh.visible = !!up;
@@ -2695,18 +2714,22 @@ function showInviteButton() {
 
 function updateMpIndicator() {
   if (!mpIndicatorEl) return;
+  var uiControls = document.getElementById('r360-ui-controls');
   if (MP.connected) {
     var modeLabel = MP.gameMode === 'versus' ? 'VERSUS' : 'COOP';
     var modeColor = MP.gameMode === 'versus' ? '#ff5e5e' : '#5eff5e';
     mpIndicatorEl.textContent = (MP.role === 'host' ? 'HOST' : 'CONNECTED') + (MP.roomCode ? ' \u00B7 ' + MP.roomCode : '') + ' \u00B7 ' + modeLabel;
     mpIndicatorEl.style.color = modeColor;
     mpIndicatorEl.style.cursor = MP.role === 'host' ? 'pointer' : 'default';
+    if (toggleBtn && toggleBtn.tagName === 'SELECT') toggleBtn.style.display = MP.role === 'host' ? '' : 'none';
   } else if (MP.role) {
     mpIndicatorEl.textContent = 'CONNECTING...' + (MP.roomCode ? ' \u00B7 ' + MP.roomCode : '');
     mpIndicatorEl.style.color = '#ffe45e';
     mpIndicatorEl.style.cursor = 'default';
+    if (toggleBtn && toggleBtn.tagName === 'SELECT') toggleBtn.style.display = '';
   } else {
     mpIndicatorEl.textContent = '';
+    if (toggleBtn && toggleBtn.tagName === 'SELECT') toggleBtn.style.display = '';
   }
 }
 
