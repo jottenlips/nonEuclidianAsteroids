@@ -55,10 +55,10 @@ const POWERUP_PICKUP_DIST = 5;      // world units
 
 const MATRIX_SHIPS = ['NEBUCHEZZAR','LOGOS','OSIRIS','ICARUS','VIGILANT','NOVALIS','MJOLNIR','DORA','IRONSIDE','WOLFHOUND'];
 const MP_COLORS = [0xaef4f4,0x5eff5e,0xff5eff,0xffa500,0x5e9eff];
-const HEALTH_MAX = 100;
+const HEALTH_MAX = 200;
 const ASTEROID_DAMAGE = 30;
 const BULLET_DAMAGE = 35;
-const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'coop'};
+const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'versus'};
 
 // ---------------------------------------------------------------------------
 // Arena shape registry
@@ -914,12 +914,17 @@ function handleClientMessage(msg) {
       } else {
         ensureRemotePlayer(p);
         var rp = MP.remotePlayers[p.n];
+        var wasAlive = rp.mesh.visible && rp.respawnTimer <= 0;
         rp.theta = p.θ; rp.phi = p.φ; rp.heading = p.h; rp.bank = p.b;
         rp.score = p.s; rp.lives = p.l;
         rp.respawnTimer = p.v ? 0 : 999;
         rp.health = p.hp; rp.shieldHits = p.sh;
         rp.mesh.visible = p.v;
         if (p.v) placeOriented(rp.mesh, rp);
+        if (wasAlive && !p.v) {
+          Audio.die();
+          spawnRing(p.θ, p.φ, 0xff6b6b, {life: 0.6, grow: 34});
+        }
       }
     }
     G.wave = msg.w; G.status = msg.st;
@@ -1501,7 +1506,7 @@ function createHostHealthBar() {
 }
 
 function updateHealthBars() {
-  var hasMultiple = MP.role && Object.keys(MP.remotePlayers).length > 0;
+  var hasMultiple = MP.role && Object.keys(MP.remotePlayers).length > 0 && MP.gameMode === 'versus';
   if (!hasMultiple) {
     if (hostHealthBar) hostHealthBar.visible = false;
     for (var k in MP.remotePlayers) {
@@ -1940,7 +1945,7 @@ function handleCollisions() {
 
       if (b.owner !== MP.playerName && G.respawnTimer <= 0 && G.invuln <= 0) {
         surfacePoint(G.theta, G.phi, _tmp2);
-        if (_tmp.distanceToSquared(_tmp2) < SHIP_RADIUS * SHIP_RADIUS) {
+        if (_tmp.distanceToSquared(_tmp2) < (SHIP_RADIUS + 0.6) * (SHIP_RADIUS + 0.6)) {
           scene.remove(b.mesh);
           bullets.splice(i, 1);
           damageShip(BULLET_DAMAGE);
@@ -1952,7 +1957,7 @@ function handleCollisions() {
         const rp = MP.remotePlayers[k];
         if (b.owner === k || rp.respawnTimer > 0 || rp.invuln > 0) continue;
         surfacePoint(rp.theta, rp.phi, _tmp2);
-        if (_tmp.distanceToSquared(_tmp2) < SHIP_RADIUS * SHIP_RADIUS) {
+        if (_tmp.distanceToSquared(_tmp2) < (SHIP_RADIUS + 0.6) * (SHIP_RADIUS + 0.6)) {
           scene.remove(b.mesh);
           bullets.splice(i, 1);
           rp.health = (rp.health || HEALTH_MAX) - BULLET_DAMAGE;
@@ -2140,6 +2145,10 @@ function update(dt) {
     if (shieldMesh) { shieldMesh.visible = false; }
   }
 
+  if (MP.role === 'host') {
+    processRemoteInput(dt);
+  }
+
   updateBullets(dt);
   updateAsteroids(dt);
   updateEinsteinBodies(dt);
@@ -2153,7 +2162,6 @@ function update(dt) {
   if (MP.role === 'host') {
     MP.syncTimer += dt;
     if (MP.syncTimer >= MP.SYNC_RATE) {
-      processRemoteInput(MP.syncTimer);
       sendHostState();
       MP.syncTimer = 0;
     }
@@ -2897,18 +2905,45 @@ function init(bundle, parent, options = {}) {
     if (roomCode) {
       showJoinModal(roomCode, shipName);
     }
-  } else {
-    try {
-      var saved = JSON.parse(localStorage.getItem('mp_session'));
-      if (saved && saved.room) {
-        if (saved.role === 'host') {
-          showCreateModal();
-        } else {
-          showJoinModal(saved.room, saved.name || '');
-        }
-      }
-    } catch(e) {}
   }
+
+  var bgWarningEl = null;
+  function showBgWarning() {
+    if (bgWarningEl) return;
+    bgWarningEl = document.createElement('div');
+    bgWarningEl.style.cssText =
+      'position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;' +
+      'background:rgba(0,0,0,0.85);backdrop-filter:blur(4px);';
+    bgWarningEl.innerHTML =
+      '<div style="text-align:center;font-family:monospace;color:#ff5e5e;font-size:14px;letter-spacing:2px;padding:24px;">' +
+      'TAB BACKGROUNDED<br><span style="font-size:11px;color:rgba(234,255,255,0.5);letter-spacing:1px;">Game pauses when host tab is not focused</span></div>';
+    document.body.appendChild(bgWarningEl);
+  }
+  function hideBgWarning() {
+    if (bgWarningEl) { bgWarningEl.remove(); bgWarningEl = null; }
+  }
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) { showBgWarning(); } else { hideBgWarning(); }
+  });
+
+  var _bgInterval = null;
+  function startBgLoop() {
+    if (_bgInterval) return;
+    var _lastBg = Date.now();
+    _bgInterval = setInterval(function() {
+      if (!document.hidden) { stopBgLoop(); return; }
+      var now = Date.now();
+      var bgDt = (now - _lastBg) / 1000;
+      _lastBg = now;
+      if (bgDt > 0 && bgDt < 0.5) { update(bgDt); }
+    }, 66);
+  }
+  function stopBgLoop() {
+    if (_bgInterval) { clearInterval(_bgInterval); _bgInterval = null; }
+  }
+  document.addEventListener('visibilitychange', function() {
+    if (document.hidden) { startBgLoop(); } else { stopBgLoop(); }
+  });
 
   resetGame();
   r360.start();
