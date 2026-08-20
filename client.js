@@ -940,10 +940,10 @@ function handleClientMessage(msg) {
         if (p.ps2 !== undefined) G.speedTimer = p.ps2;
         if (p.pr !== undefined) G.rapidTimer = p.pr;
         if (p.pw !== undefined) G.fireworkTimer = p.pw;
-        G._hostTheta = p.θ; G._hostPhi = p.φ; G._hostHeading = p.h;
+        G._hostTheta = p.θ; G._hostPhi = p.φ; G._hostHeading = p.h; G._hostBank = p.b; G._engine = p.e;
         shipMesh.visible = p.v;
         if (!p.v && G.respawnTimer <= 0) { shipMesh.visible = false; G.respawnTimer = 2.5; }
-        if (p.v && G.respawnTimer > 0) { G.respawnTimer = 0; respawnShip(); }
+        if (p.v && G.respawnTimer > 0) { G.respawnTimer = 0; G.invuln = INVULN_TIME; shipMesh.visible = true; }
       } else {
         ensureRemotePlayer(p);
         var rp = MP.remotePlayers[p.n];
@@ -988,6 +988,8 @@ function ensureRemotePlayer(p) {
   var hb = makeHealthBar(MP_COLORS[(ci + 1) % MP_COLORS.length]);
   scene.add(hb);
   MP.remotePlayers[p.n] = {name: p.n, theta: p.θ, phi: p.φ, heading: p.h, bank: p.b, prevTheta: p.θ, prevPhi: p.φ, prevHeading: p.h, prevBank: p.b, score: p.s, lives: p.l, health: p.hp || HEALTH_MAX, respawnTimer: p.v ? 0 : 999, shieldHits: p.sh || 0, mesh, healthBar: hb};
+  mesh.visible = !!p.v;
+  placeOriented(mesh, {theta: p.θ, phi: p.φ, heading: p.h, bank: p.b});
 }
 
 function processRemoteInput(dt) {
@@ -2152,54 +2154,28 @@ function update(dt) {
     if (G.msgTimer > 0) { G.msgTimer -= dt; if (G.msgTimer <= 0) { G.msg = ''; } }
     if (G.fireCd > 0) G.fireCd -= dt;
     sendClientInput();
-    if (G.respawnTimer > 0) {
-      G.respawnTimer -= dt;
-      if (G.respawnTimer <= 0) { respawnShip(); }
-    }
+    if (G.respawnTimer > 0) { G.respawnTimer -= dt; }
     if (G.invuln > 0) { G.invuln -= dt; }
     const shipAlive = G.respawnTimer <= 0;
-    if (shipAlive) {
-      const kbLeft = !!(keys.ArrowLeft || keys.a);
-      const kbRight = !!(keys.ArrowRight || keys.d);
-      const kbUp = !!(keys.ArrowUp || keys.w);
-      const left = kbLeft || joy.turn < -0.12;
-      const right = kbRight || joy.turn > 0.12;
-      const up = kbUp || joy.thrust > 0.12;
-      if (left) {
-        const amt = kbLeft ? 1 : Math.min(1, -joy.turn);
-        G.heading -= TURN_RATE * amt * dt;
-        G.targetBank = -0.5 * amt;
-      } else if (right) {
-        const amt = kbRight ? 1 : Math.min(1, joy.turn);
-        G.heading += TURN_RATE * amt * dt;
-        G.targetBank = 0.5 * amt;
-      } else { G.targetBank = 0; }
+    if (shipAlive && G._hostTheta !== undefined) {
+      var lerpF = Math.min(1, dt * 12);
+      G.theta += wrapAngle(G._hostTheta - G.theta) * lerpF;
+      G.phi += (G._hostPhi - G.phi) * lerpF;
+      G.heading += wrapAngle(G._hostHeading - G.heading) * lerpF;
       G.heading = wrapAngle(G.heading);
-      G.bank += (G.targetBank - G.bank) * Math.min(1, dt * 7);
-      if (up) {
-        const amt = kbUp ? 1 : Math.min(1, joy.thrust);
-        G.vTheta += Math.sin(G.heading) * ACCEL * amt * dt * SHAPE.speed;
-        G.vPhi += Math.cos(G.heading) * ACCEL * amt * dt * SHAPE.speed;
-      }
-      const spd = Math.hypot(G.vTheta, G.vPhi);
-      const maxV = MAX_VEL * SHAPE.speed;
-      if (spd > maxV) { G.vTheta *= maxV / spd; G.vPhi *= maxV / spd; }
-      const damp = SHAPE.name === 'MOBIUS' ? Math.exp(-0.04 * dt) : Math.exp(-DRAG * dt);
-      G.vTheta *= damp; G.vPhi *= damp;
-      G.theta += G.vTheta * dt;
-      G.phi += G.vPhi * dt;
+      G.bank += (G._hostBank - G.bank) * lerpF;
       wrapBody(G);
-      if (G._hostTheta !== undefined) {
-        var corr = Math.min(1, dt * 6);
-        G.theta += wrapAngle(G._hostTheta - G.theta) * corr;
-        G.phi += (G._hostPhi - G.phi) * corr;
-        G.heading += wrapAngle(G._hostHeading - G.heading) * corr;
-      }
-      G.fireCd -= dt;
       placeOriented(shipMesh, G);
-      engineMesh.visible = !!up;
-      const blink = G.invuln > 0 && Math.floor(G.invuln * 8) % 2 === 0;
+      if (engineMesh) engineMesh.visible = !!G._engine;
+      var blink = G.invuln > 0 && Math.floor(G.invuln * 8) % 2 === 0;
       shipMesh.visible = !blink;
+      if (shieldMesh) {
+        shieldMesh.visible = G.shieldHits > 0 && !blink;
+        shieldMesh.rotation.y += dt * 1.2;
+      }
+    } else if (shipAlive) {
+      placeOriented(shipMesh, G);
+      shipMesh.visible = true;
     } else {
       shipMesh.visible = false;
     }
