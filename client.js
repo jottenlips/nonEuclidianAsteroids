@@ -732,7 +732,7 @@ function mpJoinRoom(roomCode, name) {
   pc.ondatachannel = (e) => {
     MP.dc = e.channel;
     e.channel.onopen = () => { MP.connected = true; updateMpIndicator(); hideModal(); };
-    e.channel.onclose = () => { MP.connected = false; updateMpIndicator(); };
+    e.channel.onclose = () => { if (MP.connected && MP.role === 'client') { resetToSinglePlayer(); } else { MP.connected = false; updateMpIndicator(); } };
     e.channel.onmessage = (e) => handleClientMessage(JSON.parse(e.data));
   };
   return fetch(SIGNAL_URL + '/api/rooms/' + roomCode)
@@ -1313,6 +1313,28 @@ const ringGeo = buildRingGeometry();
 function setMsg(text, t) {
   G.msg = text;
   G.msgTimer = t;
+}
+
+function resetToSinglePlayer() {
+  for (const k in MP.remotePlayers) {
+    const rp = MP.remotePlayers[k];
+    scene.remove(rp.mesh);
+    if (rp.healthBar) scene.remove(rp.healthBar);
+  }
+  MP.remotePlayers = {};
+  if (MP.dc) { try { MP.dc.close(); } catch(e) {} }
+  if (MP.pc) { try { MP.pc.close(); } catch(e) {} }
+  MP.dc = null; MP.pc = null;
+  MP.connected = false; MP.role = null; MP.roomCode = '';
+  MP.remoteInput = {name: ''};
+  MP.gameMode = 'versus';
+  MP.syncTimer = 0;
+  try { localStorage.removeItem('mp_session'); } catch(e) {}
+  history.replaceState(null, '', location.pathname);
+  hideModal();
+  updateMpIndicator();
+  resetGame();
+  setMsg('SINGLE PLAYER', 2);
 }
 
 function resetGame() {
@@ -2719,6 +2741,11 @@ function showJoiningUI(name) {
     '<style>@keyframes mp-spin{to{transform:rotate(360deg)}}</style>' +
     '<div style="' + HINT + '">The game starts automatically<br>once the host connects.</div>'
   );
+  setTimeout(function() {
+    if (!MP.connected && MP.role === 'client') {
+      resetToSinglePlayer();
+    }
+  }, 10000);
 }
 
 function showJoinModal(roomCode, presetName) {
