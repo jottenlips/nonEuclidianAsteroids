@@ -59,7 +59,7 @@ const MP_COLORS = [0xaef4f4,0x5eff5e,0xff5eff,0xffa500,0x5e9eff];
 const HEALTH_MAX = 200;
 const ASTEROID_DAMAGE = 30;
 const BULLET_DAMAGE = 35;
-const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'versus',seq:0,remoteSeq:0,hudTimer:0};
+const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'versus',seq:0,remoteSeq:0,hudTimer:0,inputSeq:0,pendingInputs:[],lastRemoteInputSeq:0,_reconcile:null,_lastDt:0.016};
 
 // ---------------------------------------------------------------------------
 // Arena shape registry
@@ -609,6 +609,27 @@ function wrapBody(body) {
   SHAPE.wrap(body);
 }
 
+function applyShipPhysics(body, l, r, u, dt) {
+  if (l) { body.heading -= TURN_RATE * dt; body.targetBank = -0.5; }
+  else if (r) { body.heading += TURN_RATE * dt; body.targetBank = 0.5; }
+  else { body.targetBank = 0; }
+  body.heading = wrapAngle(body.heading);
+  body.bank += ((body.targetBank) - body.bank) * Math.min(1, dt * 7);
+  if (u) {
+    body.vTheta += Math.sin(body.heading) * ACCEL * dt * SHAPE.speed;
+    body.vPhi += Math.cos(body.heading) * ACCEL * dt * SHAPE.speed;
+  }
+  const spd = Math.hypot(body.vTheta, body.vPhi);
+  const speedMul = (body.speedTimer > 0) ? 1.8 : 1;
+  const maxV = MAX_VEL * SHAPE.speed * speedMul;
+  if (spd > maxV) { body.vTheta *= maxV / spd; body.vPhi *= maxV / spd; }
+  const damp = SHAPE.name === 'MOBIUS' ? Math.exp(-0.04 * dt) : Math.exp(-DRAG * dt);
+  body.vTheta *= damp; body.vPhi *= damp;
+  body.theta += body.vTheta * dt;
+  body.phi += body.vPhi * dt;
+  wrapBody(body);
+}
+
 function spawnDistOK(theta, phi) {
   surfacePoint(G.theta, G.phi, _tmp);
   surfacePoint(theta, phi, _tmp2);
@@ -691,7 +712,7 @@ function mpCreateRoom(roomName, name) {
     MP.connected = false; MP.remoteInput = {name: ''};
     updateMpIndicator(); showInviteButton();
   };
-  dc.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === 'i') { MP.remoteInput = m; MP.remoteInput.name = m.n; } };
+  dc.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === 'i') { MP.remoteInput = m; MP.remoteInput.name = m.n; if (m.seq && m.seq > (MP.lastRemoteInputSeq || 0)) MP.lastRemoteInputSeq = m.seq; } };
   return pc.createOffer().then(offer => pc.setLocalDescription(offer))
     .then(() => gatherICE(pc))
     .then(() => {
@@ -769,6 +790,7 @@ function sendHostState() {
     s: G.score, l: G.lives, v: G.respawnTimer <= 0,
     e: G.respawnTimer <= 0 && engineMesh && engineMesh.visible,
     sh: G.shieldHits, hp: G.health,
+    vt: G.vTheta, vp: G.vPhi,
     pt: G.tripleTimer > 0 ? Math.ceil(G.tripleTimer) : 0,
     ps2: G.speedTimer > 0 ? Math.ceil(G.speedTimer) : 0,
     pr: G.rapidTimer > 0 ? Math.ceil(G.rapidTimer) : 0,
@@ -787,7 +809,7 @@ function sendHostState() {
     });
   }
   MP.dc.send(JSON.stringify({
-    t: 's', seq: MP.seq,
+    t: 's', seq: MP.seq, ack: MP.lastRemoteInputSeq,
     ps,
     as: asteroids.map(a => ({θ: a.theta, φ: a.phi, t: a.tier, vθ: a.vTheta || 0, vφ: a.vPhi || 0})),
     bs: bullets.map(b => ({θ: b.theta, φ: b.phi, h: b.heading, o: b.owner, fw: b.firework ? 1 : 0})),
@@ -940,7 +962,7 @@ function handleClientMessage(msg) {
         if (p.ps2 !== undefined) G.speedTimer = p.ps2;
         if (p.pr !== undefined) G.rapidTimer = p.pr;
         if (p.pw !== undefined) G.fireworkTimer = p.pw;
-        G._hostTheta = p.θ; G._hostPhi = p.φ; G._hostHeading = p.h; G._hostBank = p.b; G._engine = p.e;
+        MP._reconcile = {theta: p.θ, phi: p.φ, heading: p.h, bank: p.b, vTheta: p.vt || 0, vPhi: p.vp || 0, ack: msg.ack || 0, engine: p.e};
         shipMesh.visible = p.v;
         if (!p.v && G.respawnTimer <= 0) { shipMesh.visible = false; G.respawnTimer = 2.5; }
         if (p.v && G.respawnTimer > 0) { G.respawnTimer = 0; G.invuln = INVULN_TIME; shipMesh.visible = true; }
@@ -996,6 +1018,7 @@ function processRemoteInput(dt) {
   if (MP.role !== 'host' || !MP.remoteInput || !MP.remoteInput.t) return;
   const inp = MP.remoteInput;
   const name = inp.n || 'PLAYER 2';
+  if (inp.seq && inp.seq > (MP.lastRemoteInputSeq || 0)) MP.lastRemoteInputSeq = inp.seq;
   if (!MP.remotePlayers[name]) {
     const ci = Object.keys(MP.remotePlayers).length;
     const mesh = makeRemoteShipMesh(ci);
@@ -1024,22 +1047,7 @@ function processRemoteInput(dt) {
   if (rp.speedTimer > 0) rp.speedTimer -= dt;
   if (rp.rapidTimer > 0) rp.rapidTimer -= dt;
   if (rp.fireworkTimer > 0) rp.fireworkTimer -= dt;
-  if (inp.l) { rp.heading -= TURN_RATE * dt; rp.targetBank = -0.5; }
-  else if (inp.r) { rp.heading += TURN_RATE * dt; rp.targetBank = 0.5; }
-  else { rp.targetBank = 0; }
-  rp.heading = wrapAngle(rp.heading);
-  rp.bank += (rp.targetBank - rp.bank) * Math.min(1, dt * 7);
-  if (inp.u) {
-    rp.vTheta += Math.sin(rp.heading) * ACCEL * dt * SHAPE.speed;
-    rp.vPhi += Math.cos(rp.heading) * ACCEL * dt * SHAPE.speed;
-  }
-  const spd = Math.hypot(rp.vTheta, rp.vPhi);
-  const maxV = MAX_VEL * SHAPE.speed;
-  if (spd > maxV) { rp.vTheta *= maxV / spd; rp.vPhi *= maxV / spd; }
-  const damp = SHAPE.name === 'MOBIUS' ? Math.exp(-0.04 * dt) : Math.exp(-DRAG * dt);
-  rp.vTheta *= damp; rp.vPhi *= damp;
-  rp.theta += rp.vTheta * dt; rp.phi += rp.vPhi * dt;
-  wrapBody(rp);
+  applyShipPhysics(rp, inp.l, inp.r, inp.u, dt);
   const blink = rp.invuln > 0 && Math.floor(rp.invuln * 8) % 2 === 0;
   rp.mesh.visible = !blink;
   placeOriented(rp.mesh, rp);
@@ -1050,25 +1058,22 @@ function processRemoteInput(dt) {
   }
 }
 
-var _lastInputSent = '';
 var _lastInputTime = 0;
 const INPUT_SEND_RATE = 50;
 
 function sendClientInput() {
   if (!MP.dc || MP.dc.readyState !== 'open') return;
-  var inp = JSON.stringify({
-    t: 'i',
-    l: !!(keys.ArrowLeft || keys.a),
-    r: !!(keys.ArrowRight || keys.d),
-    u: !!(keys.ArrowUp || keys.w),
-    f: !!keys[' '],
-    n: MP.playerName,
-  });
+  var l = !!(keys.ArrowLeft || keys.a);
+  var r = !!(keys.ArrowRight || keys.d);
+  var u = !!(keys.ArrowUp || keys.w);
+  var f = !!keys[' '];
+  MP.inputSeq++;
+  MP.pendingInputs.push({seq: MP.inputSeq, l: l, r: r, u: u, f: f, dt: MP._lastDt});
+  if (MP.pendingInputs.length > 300) MP.pendingInputs.splice(0, MP.pendingInputs.length - 300);
   var now = performance.now();
-  if (inp === _lastInputSent && now - _lastInputTime < INPUT_SEND_RATE) return;
-  _lastInputSent = inp;
+  if (now - _lastInputTime < INPUT_SEND_RATE) return;
   _lastInputTime = now;
-  MP.dc.send(inp);
+  MP.dc.send(JSON.stringify({t: 'i', l: l, r: r, u: u, f: f, n: MP.playerName, seq: MP.inputSeq}));
 }
 
 // ---------------------------------------------------------------------------
@@ -1383,6 +1388,7 @@ function resetToSinglePlayer() {
   MP.gameMode = 'versus';
   MP.syncTimer = 0;
   MP.seq = 0; MP.remoteSeq = 0;
+  MP.inputSeq = 0; MP.pendingInputs = []; MP.lastRemoteInputSeq = 0; MP._reconcile = null;
   _clientShapeName = '';
   _prevAsteroidCount = 0; _prevBulletCount = 0; _prevPowerupCount = 0; _prevWave = 0;
   try { localStorage.removeItem('mp_session'); } catch(e) {}
@@ -2151,20 +2157,37 @@ function update(dt) {
   if (dt <= 0) { return; }
 
   if (MP.role === 'client') {
+    MP._lastDt = dt;
     if (G.msgTimer > 0) { G.msgTimer -= dt; if (G.msgTimer <= 0) { G.msg = ''; } }
     if (G.fireCd > 0) G.fireCd -= dt;
-    sendClientInput();
     if (G.respawnTimer > 0) { G.respawnTimer -= dt; }
     if (G.invuln > 0) { G.invuln -= dt; }
+
     const shipAlive = G.respawnTimer <= 0;
-    if (shipAlive && G._hostTheta !== undefined) {
-      var lerpF = Math.min(1, dt * 12);
-      G.theta += wrapAngle(G._hostTheta - G.theta) * lerpF;
-      G.phi += (G._hostPhi - G.phi) * lerpF;
-      G.heading += wrapAngle(G._hostHeading - G.heading) * lerpF;
-      G.heading = wrapAngle(G.heading);
-      G.bank += (G._hostBank - G.bank) * lerpF;
-      wrapBody(G);
+    if (shipAlive) {
+      var kbLeft = !!(keys.ArrowLeft || keys.a);
+      var kbRight = !!(keys.ArrowRight || keys.d);
+      var kbUp = !!(keys.ArrowUp || keys.w);
+      var up = kbUp || joy.thrust > 0.12;
+
+      sendClientInput();
+
+      if (MP._reconcile) {
+        var t = MP._reconcile;
+        MP.pendingInputs = MP.pendingInputs.filter(function(i) { return i.seq > t.ack; });
+        G.theta = t.theta; G.phi = t.phi;
+        G.vTheta = t.vTheta; G.vPhi = t.vPhi;
+        G.heading = t.heading; G.bank = t.bank;
+        G._engine = t.engine;
+        for (var ri = 0; ri < MP.pendingInputs.length; ri++) {
+          var inp = MP.pendingInputs[ri];
+          applyShipPhysics(G, inp.l, inp.r, inp.u, inp.dt);
+        }
+        MP._reconcile = null;
+      } else {
+        applyShipPhysics(G, kbLeft, kbRight, kbUp, dt);
+      }
+
       placeOriented(shipMesh, G);
       if (engineMesh) engineMesh.visible = !!G._engine;
       var blink = G.invuln > 0 && Math.floor(G.invuln * 8) % 2 === 0;
@@ -2173,11 +2196,10 @@ function update(dt) {
         shieldMesh.visible = G.shieldHits > 0 && !blink;
         shieldMesh.rotation.y += dt * 1.2;
       }
-    } else if (shipAlive) {
-      placeOriented(shipMesh, G);
-      shipMesh.visible = true;
     } else {
       shipMesh.visible = false;
+      if (shieldMesh) shieldMesh.visible = false;
+      sendClientInput();
     }
     updateHealthBars();
     MP.hudTimer += dt;
