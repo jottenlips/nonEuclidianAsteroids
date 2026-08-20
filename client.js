@@ -48,6 +48,7 @@ const POWERUP_TYPES = [
   {name: 'FIREWORK', emoji: '💥', color: '#ff6e5e', duration: 5},
   {name: 'SHIELD',   emoji: '🛡️', color: '#5e9eff'},
   {name: 'RAPID',    emoji: '🌀', color: '#d05eff', duration: 15},
+  {name: 'HEALTH',   emoji: '🍌', color: '#ffb45c', heal: 60},
 ];
 const POWERUP_SPAWN_INTERVAL = 6;   // s between spawn attempts
 const POWERUP_LIFETIME = 12;        // s before despawn
@@ -58,7 +59,7 @@ const MP_COLORS = [0xaef4f4,0x5eff5e,0xff5eff,0xffa500,0x5e9eff];
 const HEALTH_MAX = 200;
 const ASTEROID_DAMAGE = 30;
 const BULLET_DAMAGE = 35;
-const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'versus'};
+const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'versus',seq:0,remoteSeq:0,hudTimer:0};
 
 // ---------------------------------------------------------------------------
 // Arena shape registry
@@ -679,8 +680,17 @@ function mpCreateRoom(roomName, name) {
   MP.pc = pc;
   const dc = pc.createDataChannel('game', {ordered: false, maxRetransmits: 0});
   MP.dc = dc;
-  dc.onopen = () => { MP.connected = true; updateMpIndicator(); };
-  dc.onclose = () => { MP.connected = false; updateMpIndicator(); };
+  dc.onopen = () => { MP.connected = true; updateMpIndicator(); hideInviteButton(); };
+  dc.onclose = () => {
+    for (const k in MP.remotePlayers) {
+      const rp = MP.remotePlayers[k];
+      scene.remove(rp.mesh);
+      if (rp.healthBar) scene.remove(rp.healthBar);
+    }
+    MP.remotePlayers = {};
+    MP.connected = false; MP.remoteInput = {name: ''};
+    updateMpIndicator(); showInviteButton();
+  };
   dc.onmessage = (e) => { const m = JSON.parse(e.data); if (m.t === 'i') { MP.remoteInput = m; MP.remoteInput.name = m.n; } };
   return pc.createOffer().then(offer => pc.setLocalDescription(offer))
     .then(() => gatherICE(pc))
@@ -753,6 +763,7 @@ function mpJoinRoom(roomCode, name) {
 
 function sendHostState() {
   if (!MP.dc || MP.dc.readyState !== 'open') return;
+  MP.seq++;
   const ps = [{
     n: MP.playerName, θ: G.theta, φ: G.phi, h: G.heading, b: G.bank,
     s: G.score, l: G.lives, v: G.respawnTimer <= 0,
@@ -767,13 +778,17 @@ function sendHostState() {
     const r = MP.remotePlayers[k];
     ps.push({
       n: r.name, θ: r.theta, φ: r.phi, h: r.heading, b: r.bank,
-      s: r.score || 0, l: r.lives || START_LIVES, v: r.respawnTimer <= 0,
-      e: false, sh: r.shieldHits || 0, hp: r.health || HEALTH_MAX,
-      pt: 0, ps2: 0, pr: 0, pw: 0,
+      s: r.score || 0, l: r.lives != null ? r.lives : START_LIVES, v: r.respawnTimer <= 0,
+      e: false, sh: r.shieldHits || 0, hp: r.health != null ? r.health : HEALTH_MAX,
+      pt: r.tripleTimer > 0 ? Math.ceil(r.tripleTimer) : 0,
+      ps2: r.speedTimer > 0 ? Math.ceil(r.speedTimer) : 0,
+      pr: r.rapidTimer > 0 ? Math.ceil(r.rapidTimer) : 0,
+      pw: r.fireworkTimer > 0 ? Math.ceil(r.fireworkTimer) : 0,
     });
   }
   MP.dc.send(JSON.stringify({
-    t: 's', ps,
+    t: 's', seq: MP.seq,
+    ps,
     as: asteroids.map(a => ({θ: a.theta, φ: a.phi, t: a.tier, vθ: a.vTheta || 0, vφ: a.vPhi || 0})),
     bs: bullets.map(b => ({θ: b.theta, φ: b.phi, h: b.heading, o: b.owner, fw: b.firework ? 1 : 0})),
     us: powerups.map(p => ({θ: p.theta, φ: p.phi, t: POWERUP_TYPES.indexOf(p.type)})),
@@ -852,9 +867,16 @@ function syncPowerups(hostPowerups) {
 }
 
 var _clientShapeName = '';
+var _prevAsteroidCount = 0;
+var _prevBulletCount = 0;
+var _prevPowerupCount = 0;
+var _prevWave = 0;
 
 function handleClientMessage(msg) {
   if (msg.t === 's') {
+    if (msg.seq !== undefined && msg.seq <= MP.remoteSeq) return;
+    MP.remoteSeq = msg.seq;
+
     if (msg.sh && msg.sh !== _clientShapeName) {
       _clientShapeName = msg.sh;
       var newShape = findShapeByName(msg.sh);
@@ -917,29 +939,42 @@ function handleClientMessage(msg) {
         if (p.pr !== undefined) G.rapidTimer = p.pr;
         if (p.pw !== undefined) G.fireworkTimer = p.pw;
         shipMesh.visible = p.v;
+        if (!p.v) { shipMesh.visible = false; G.respawnTimer = Math.max(G.respawnTimer, 0.1); }
+        if (p.v && G.respawnTimer > 0) { G.respawnTimer = 0; respawnShip(); }
         if (engineMesh) engineMesh.visible = p.e;
-        if (p.v) placeOriented(shipMesh, G);
       } else {
         ensureRemotePlayer(p);
         var rp = MP.remotePlayers[p.n];
         var wasAlive = rp.mesh.visible && rp.respawnTimer <= 0;
+        rp.prevTheta = rp.theta; rp.prevPhi = rp.phi; rp.prevHeading = rp.heading; rp.prevBank = rp.bank;
         rp.theta = p.θ; rp.phi = p.φ; rp.heading = p.h; rp.bank = p.b;
         rp.score = p.s; rp.lives = p.l;
         rp.respawnTimer = p.v ? 0 : 999;
         rp.health = p.hp; rp.shieldHits = p.sh;
         rp.mesh.visible = p.v;
         if (rp.mesh._shield) rp.mesh._shield.visible = p.sh > 0 && p.v;
-        if (p.v) placeOriented(rp.mesh, rp);
+        if (p.v && wasAlive) placeOriented(rp.mesh, rp);
         if (wasAlive && !p.v) {
           Audio.die();
           spawnRing(p.θ, p.φ, 0xff6b6b, {life: 0.6, grow: 34});
+        }
+        if (!wasAlive && p.v) {
+          spawnRing(p.θ, p.φ, 0x5eff5e, {life: 0.5, grow: 24});
         }
       }
     }
     G.wave = msg.w; G.status = msg.st;
     if (msg.gm) MP.gameMode = msg.gm;
-    if (msg.mt && msg.mt.timer > 0) { G.msg = msg.mt.msg; G.msgTimer = msg.mt.timer; }
-    updateHudOverlay();
+    if (msg.mt) { G.msg = msg.mt.msg; G.msgTimer = msg.mt.timer; }
+    if (msg.as && msg.as.length < _prevAsteroidCount) { Audio.explode(); }
+    if (msg.bs && msg.bs.length > _prevBulletCount && _prevBulletCount > 0) { Audio.shoot(); }
+    if (msg.us && msg.us.length < _prevPowerupCount) { Audio.powerup(); }
+    if (msg.w > _prevWave && _prevWave > 0) { Audio.wave(); }
+    _prevAsteroidCount = msg.as ? msg.as.length : 0;
+    _prevBulletCount = msg.bs ? msg.bs.length : 0;
+    _prevPowerupCount = msg.us ? msg.us.length : 0;
+    _prevWave = msg.w;
+    MP.hudTimer = 0;
   }
 }
 
@@ -950,7 +985,7 @@ function ensureRemotePlayer(p) {
   scene.add(mesh);
   var hb = makeHealthBar(MP_COLORS[(ci + 1) % MP_COLORS.length]);
   scene.add(hb);
-  MP.remotePlayers[p.n] = {name: p.n, theta: p.θ, phi: p.φ, heading: p.h, bank: p.b, score: p.s, lives: p.l, health: p.hp || HEALTH_MAX, respawnTimer: p.v ? 0 : 999, shieldHits: p.sh || 0, mesh, healthBar: hb};
+  MP.remotePlayers[p.n] = {name: p.n, theta: p.θ, phi: p.φ, heading: p.h, bank: p.b, prevTheta: p.θ, prevPhi: p.φ, prevHeading: p.h, prevBank: p.b, score: p.s, lives: p.l, health: p.hp || HEALTH_MAX, respawnTimer: p.v ? 0 : 999, shieldHits: p.sh || 0, mesh, healthBar: hb};
 }
 
 function processRemoteInput(dt) {
@@ -967,6 +1002,7 @@ function processRemoteInput(dt) {
       name, theta: 0, phi: 0.3, vTheta: 0, vPhi: 0, heading: 0.6, bank: 0,
       targetBank: 0, score: 0, lives: START_LIVES, health: HEALTH_MAX, respawnTimer: 0,
       invuln: INVULN_TIME, shieldHits: 0, mesh, fireCd: 0, healthBar: hb,
+      tripleTimer: 0, speedTimer: 0, rapidTimer: 0, fireworkTimer: 0,
     };
   }
   const rp = MP.remotePlayers[name];
@@ -980,6 +1016,10 @@ function processRemoteInput(dt) {
     return;
   }
   if (rp.invuln > 0) rp.invuln -= dt;
+  if (rp.tripleTimer > 0) rp.tripleTimer -= dt;
+  if (rp.speedTimer > 0) rp.speedTimer -= dt;
+  if (rp.rapidTimer > 0) rp.rapidTimer -= dt;
+  if (rp.fireworkTimer > 0) rp.fireworkTimer -= dt;
   if (inp.l) { rp.heading -= TURN_RATE * dt; rp.targetBank = -0.5; }
   else if (inp.r) { rp.heading += TURN_RATE * dt; rp.targetBank = 0.5; }
   else { rp.targetBank = 0; }
@@ -1002,7 +1042,7 @@ function processRemoteInput(dt) {
   rp.fireCd -= dt;
   if (inp.f && rp.fireCd <= 0) {
     fireBulletFrom(rp);
-    rp.fireCd = FIRE_COOLDOWN;
+    rp.fireCd = rp.rapidTimer > 0 ? FIRE_COOLDOWN * 0.4 : FIRE_COOLDOWN;
   }
 }
 
@@ -1329,9 +1369,13 @@ function resetToSinglePlayer() {
   MP.remoteInput = {name: ''};
   MP.gameMode = 'versus';
   MP.syncTimer = 0;
+  MP.seq = 0; MP.remoteSeq = 0;
+  _clientShapeName = '';
+  _prevAsteroidCount = 0; _prevBulletCount = 0; _prevPowerupCount = 0; _prevWave = 0;
   try { localStorage.removeItem('mp_session'); } catch(e) {}
   history.replaceState(null, '', location.pathname);
   hideModal();
+  showInviteButton();
   updateMpIndicator();
   resetGame();
   setMsg('SINGLE PLAYER', 2);
@@ -1475,18 +1519,25 @@ function fireBullet() {
 }
 
 function fireBulletFrom(rp) {
-  const b = {
-    theta: rp.theta + Math.sin(rp.heading) * 0.05,
-    phi: rp.phi + Math.cos(rp.heading) * 0.05,
-    heading: rp.heading,
-    life: BULLET_LIFE,
-    mesh: new THREE.LineSegments(bulletWire, bulletMat),
-    firework: false,
-    owner: rp.name,
-  };
-  bullets.push(b);
-  scene.add(b.mesh);
-  placeOriented(b.mesh, b);
+  const isFirework = rp.fireworkTimer > 0;
+  const offsets = rp.tripleTimer > 0 ? [-0.35, 0, 0.35] : [0];
+  for (const off of offsets) {
+    const b = {
+      theta: rp.theta + Math.sin(rp.heading) * 0.05,
+      phi: rp.phi + Math.cos(rp.heading) * 0.05,
+      heading: rp.heading + off,
+      life: BULLET_LIFE,
+      mesh: new THREE.LineSegments(bulletWire, isFirework
+        ? new THREE.LineBasicMaterial({color: 0xff5e5e, transparent: true, opacity: 1})
+        : bulletMat),
+      firework: isFirework,
+      owner: rp.name,
+    };
+    bullets.push(b);
+    scene.add(b.mesh);
+    placeOriented(b.mesh, b);
+  }
+  Audio.shoot();
 }
 
 const BAR_W = 3.0;
@@ -1582,7 +1633,11 @@ function spawnRing(theta, phi, color, opts) {
 }
 
 function hitAsteroid(bullet, asteroid) {
-  G.score += SCORES[asteroid.tier];
+  if (bullet.owner && bullet.owner !== MP.playerName && MP.remotePlayers[bullet.owner]) {
+    MP.remotePlayers[bullet.owner].score = (MP.remotePlayers[bullet.owner].score || 0) + SCORES[asteroid.tier];
+  } else {
+    G.score += SCORES[asteroid.tier];
+  }
   Audio.explode();
   spawnRing(asteroid.theta, asteroid.phi, 0x9ff2ff, {life: 0.35, grow: 26});
 
@@ -1749,7 +1804,7 @@ function updatePowerups(dt) {
       powerups.splice(i, 1);
       continue;
     }
-    // Pickup check
+    // Host pickup
     surfacePoint(G.theta, G.phi, _tmp);
     surfacePoint(p.theta, p.phi, _tmp2);
     if (_tmp.distanceTo(_tmp2) < POWERUP_PICKUP_DIST) {
@@ -1758,20 +1813,36 @@ function updatePowerups(dt) {
       spawnRing(p.theta, p.phi, 0x5eff5e, {life: 0.4, grow: 14});
       scene.remove(p.mesh);
       powerups.splice(i, 1);
+      continue;
+    }
+    // Remote player proximity pickup
+    for (const k in MP.remotePlayers) {
+      const rp = MP.remotePlayers[k];
+      if (rp.respawnTimer > 0) continue;
+      surfacePoint(rp.theta, rp.phi, _tmp);
+      if (_tmp.distanceTo(_tmp2) < POWERUP_PICKUP_DIST) {
+        applyPowerup(p.type, rp);
+        spawnRing(p.theta, p.phi, 0x5eff5e, {life: 0.4, grow: 14});
+        scene.remove(p.mesh);
+        powerups.splice(i, 1);
+        break;
+      }
     }
   }
 }
 
-function applyPowerup(type) {
+function applyPowerup(type, target) {
+  var t = target || G;
   switch (type.name) {
-    case 'LIFE':     G.lives++; break;
-    case 'TRIPLE':   G.tripleTimer += type.duration; break;
-    case 'SPEED':    G.speedTimer += type.duration; break;
-    case 'FIREWORK': G.fireworkTimer += type.duration; break;
-    case 'SHIELD':   G.shieldHits++; break;
-    case 'RAPID':    G.rapidTimer += type.duration; break;
+    case 'LIFE':     t.lives++; break;
+    case 'TRIPLE':   t.tripleTimer = (t.tripleTimer || 0) + type.duration; break;
+    case 'SPEED':    t.speedTimer = (t.speedTimer || 0) + type.duration; break;
+    case 'FIREWORK': t.fireworkTimer = (t.fireworkTimer || 0) + type.duration; break;
+    case 'SHIELD':   t.shieldHits = (t.shieldHits || 0) + 1; break;
+    case 'RAPID':    t.rapidTimer = (t.rapidTimer || 0) + type.duration; break;
+    case 'HEALTH':   t.health = Math.min(HEALTH_MAX, (t.health || HEALTH_MAX) + type.heal); break;
   }
-  updateHudOverlay();
+  if (t === G) updateHudOverlay();
 }
 
 function updateBullets(dt) {
@@ -1820,6 +1891,18 @@ function clientInterpolate(dt) {
     a.mesh.position.copy(_pos);
     _spinQ.setFromAxisAngle(a.spinAxis, a.spinSpeed * dt);
     a.mesh.quaternion.multiply(_spinQ);
+  }
+  for (var k in MP.remotePlayers) {
+    var rp = MP.remotePlayers[k];
+    if (!rp.mesh.visible || rp.respawnTimer > 0) continue;
+    if (rp.prevTheta !== undefined) {
+      rp.prevTheta += (rp.theta - rp.prevTheta) * Math.min(1, dt * 10);
+      rp.prevPhi += (rp.phi - rp.prevPhi) * Math.min(1, dt * 10);
+      rp.prevHeading += (rp.heading - rp.prevHeading) * Math.min(1, dt * 10);
+      rp.prevBank += (rp.bank - rp.prevBank) * Math.min(1, dt * 10);
+      rp._interp = {theta: rp.prevTheta, phi: rp.prevPhi, heading: rp.prevHeading, bank: rp.prevBank};
+      placeOriented(rp.mesh, rp._interp);
+    }
   }
 }
 
@@ -1953,16 +2036,24 @@ function handleCollisions() {
     surfacePoint(rp.theta, rp.phi, _tmp);
     for (const a of asteroids) {
       surfacePoint(a.theta, a.phi, _tmp2);
-      const rr = a.radius + SHIP_RADIUS;
+      const rr = a.radius + (rp.shieldHits > 0 ? SHIP_RADIUS * 3 : SHIP_RADIUS);
       if (_tmp.distanceToSquared(_tmp2) < rr * rr) {
-        rp.health = 0;
-        rp.respawnTimer = 3;
-        rp.mesh.visible = false;
-        rp.vTheta = 0; rp.vPhi = 0;
-        rp.lives -= 1;
-        spawnRing(rp.theta, rp.phi, 0xff6b6b, {life: 0.5, grow: 30});
-        spawnRing(a.theta, a.phi, 0xff5e5e, {life: 0.35, grow: 26});
-        removeAsteroid(a);
+        if (rp.shieldHits > 0) {
+          rp.shieldHits--;
+          Audio.explode();
+          spawnRing(rp.theta, rp.phi, 0x5e9eff, {life: 0.5, grow: 30});
+          spawnRing(a.theta, a.phi, 0x5e9eff, {life: 0.4, grow: 22});
+          removeAsteroid(a);
+        } else {
+          rp.health = 0;
+          rp.respawnTimer = 3;
+          rp.mesh.visible = false;
+          rp.vTheta = 0; rp.vPhi = 0;
+          rp.lives -= 1;
+          spawnRing(rp.theta, rp.phi, 0xff6b6b, {life: 0.5, grow: 30});
+          spawnRing(a.theta, a.phi, 0xff5e5e, {life: 0.35, grow: 26});
+          removeAsteroid(a);
+        }
         break;
       }
     }
@@ -2022,7 +2113,11 @@ function handleCollisions() {
       surfacePoint(p.theta, p.phi, _tmp2);
       if (_tmp.distanceTo(_tmp2) < POWERUP_PICKUP_DIST) {
         Audio.powerup();
-        applyPowerup(p.type);
+        var pupTarget = G;
+        if (b.owner && b.owner !== MP.playerName && MP.remotePlayers[b.owner]) {
+          pupTarget = MP.remotePlayers[b.owner];
+        }
+        applyPowerup(p.type, pupTarget);
         spawnRing(p.theta, p.phi, 0x5eff5e, {life: 0.4, grow: 14});
         scene.remove(p.mesh);
         powerups.splice(j, 1);
@@ -2038,6 +2133,11 @@ function update(dt) {
   if (dt <= 0) { return; }
 
   if (MP.role === 'client') {
+    if (G.msgTimer > 0) { G.msgTimer -= dt; if (G.msgTimer <= 0) { G.msg = ''; } }
+    var clientFiring = !!(keys[' '] || keys.space);
+    if (clientFiring && G.fireCd <= 0 && G.respawnTimer <= 0) {
+      Audio.shoot();
+    }
     sendClientInput();
     if (G.respawnTimer > 0) {
       G.respawnTimer -= dt;
@@ -2085,7 +2185,9 @@ function update(dt) {
       shipMesh.visible = false;
     }
     updateHealthBars();
-    updateHudOverlay();
+    MP.hudTimer += dt;
+    if (MP.hudTimer >= HUD_SYNC_INTERVAL) { updateHudOverlay(); MP.hudTimer = 0; }
+    updateFx(dt);
     clientInterpolate(dt);
     return;
   }
@@ -2480,6 +2582,7 @@ function updateToggleStyles() {
 // ---------------------------------------------------------------------------
 
 let hudEl = null;
+let _hudScoreEl = null, _hudLevelEl = null, _hudLivesEl = null, _hudPupEl = null, _hudRemoteEl = null;
 
 function buildHudOverlay() {
   const el = document.createElement('div');
@@ -2501,25 +2604,19 @@ function buildHudOverlay() {
     '<span id="hud-remote" style="display:none;"></span>';
   document.body.appendChild(el);
   hudEl = el;
+  _hudScoreEl = document.getElementById('hud-score');
+  _hudLevelEl = document.getElementById('hud-level');
+  _hudLivesEl = document.getElementById('hud-lives');
+  _hudPupEl = document.getElementById('hud-powerups');
+  _hudRemoteEl = document.getElementById('hud-remote');
 }
 
 function updateHudOverlay() {
-  if (!hudEl) { return; }
-  const scoreEl = document.getElementById('hud-score');
-  const levelEl = document.getElementById('hud-level');
-  const livesEl = document.getElementById('hud-lives');
-  const pupEl = document.getElementById('hud-powerups');
-  const remoteEl = document.getElementById('hud-remote');
-  if (scoreEl) {
-    scoreEl.textContent = 'SCORE ' + String(G.score).padStart(6, '0');
-  }
-  if (levelEl) {
-    levelEl.textContent = 'LVL ' + String(Math.max(1, G.wave)).padStart(2, '0');
-  }
-  if (livesEl) {
-    livesEl.textContent = '▲'.repeat(Math.max(0, G.lives));
-  }
-  if (pupEl) {
+  if (!_hudScoreEl) { return; }
+  _hudScoreEl.textContent = 'SCORE ' + String(G.score).padStart(6, '0');
+  _hudLevelEl.textContent = 'LVL ' + String(Math.max(1, G.wave)).padStart(2, '0');
+  _hudLivesEl.textContent = '▲'.repeat(Math.max(0, G.lives));
+  {
     const parts = [];
     if (G.tripleTimer > 0) {
       parts.push('🔫 ' + Math.ceil(G.tripleTimer) + 's');
@@ -2536,16 +2633,17 @@ function updateHudOverlay() {
     if (G.rapidTimer > 0) {
       parts.push('🌀 ' + Math.ceil(G.rapidTimer) + 's');
     }
-    pupEl.textContent = parts.join('  ');
+    _hudPupEl.textContent = parts.join('  ');
   }
-  if (remoteEl) {
+  {
     var names = Object.keys(MP.remotePlayers);
     if (names.length > 0 && MP.connected) {
       var parts = [];
       for (var i = 0; i < names.length; i++) {
         var rp = MP.remotePlayers[names[i]];
         var hp = Math.max(0, Math.round(rp.health || 0));
-        var hpColor = hp > 60 ? '#5eff5e' : hp > 30 ? '#ffff5e' : '#ff5e5e';
+        var hpPct = hp / HEALTH_MAX;
+        var hpColor = hpPct > 0.6 ? '#5eff5e' : hpPct > 0.3 ? '#ffff5e' : '#ff5e5e';
         parts.push(
           '<span style="margin-right:14px;">' +
           '<span style="color:rgba(46,107,122,0.6);">│</span> ' +
@@ -2556,11 +2654,11 @@ function updateHudOverlay() {
           '</span>'
         );
       }
-      remoteEl.innerHTML = parts.join('');
-      remoteEl.style.display = '';
+      _hudRemoteEl.innerHTML = parts.join('');
+      _hudRemoteEl.style.display = '';
     } else {
-      remoteEl.innerHTML = '';
-      remoteEl.style.display = 'none';
+      _hudRemoteEl.innerHTML = '';
+      _hudRemoteEl.style.display = 'none';
     }
   }
 }
@@ -2583,6 +2681,16 @@ function buildInviteButton() {
   }, true);
   btn.addEventListener('mouseenter', () => { btn.style.borderColor = 'rgba(94,255,94,0.8)'; btn.style.color = '#fff'; });
   btn.addEventListener('mouseleave', () => { btn.style.borderColor = 'rgba(94,255,94,0.4)'; btn.style.color = '#5eff5e'; });
+}
+
+function hideInviteButton() {
+  var btn = document.getElementById('mp-invite-btn');
+  if (btn) btn.style.display = 'none';
+}
+
+function showInviteButton() {
+  var btn = document.getElementById('mp-invite-btn');
+  if (btn) btn.style.display = '';
 }
 
 function updateMpIndicator() {
