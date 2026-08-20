@@ -59,7 +59,7 @@ const MP_COLORS = [0xaef4f4,0x5eff5e,0xff5eff,0xffa500,0x5e9eff];
 const HEALTH_MAX = 200;
 const ASTEROID_DAMAGE = 30;
 const BULLET_DAMAGE = 35;
-const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'versus',seq:0,remoteSeq:0,hudTimer:0,inputSeq:0,pendingInputs:[],lastRemoteInputSeq:0,_reconcile:null,_lastDt:0.016};
+const MP = {role:null,pc:null,dc:null,connected:false,playerName:'',roomCode:'',remotePlayers:{},syncTimer:0,SYNC_RATE:1/15,remoteInput:{name:''},gameMode:'versus',seq:0,remoteSeq:0,hudTimer:0,inputSeq:0,pendingInputs:[],lastRemoteInputSeq:0,_reconcile:null,_lastDt:0.016,_events:[],_hostInput:null,_hostFirePrev:false,_hostFireCd:0};
 
 // ---------------------------------------------------------------------------
 // Arena shape registry
@@ -796,6 +796,7 @@ function sendHostState() {
     ps2: G.speedTimer > 0 ? Math.ceil(G.speedTimer) : 0,
     pr: G.rapidTimer > 0 ? Math.ceil(G.rapidTimer) : 0,
     pw: G.fireworkTimer > 0 ? Math.ceil(G.fireworkTimer) : 0,
+    inv: G.invuln > 0 ? Math.ceil(G.invuln) : 0,
   }];
   for (const k in MP.remotePlayers) {
     const r = MP.remotePlayers[k];
@@ -809,17 +810,21 @@ function sendHostState() {
       pw: r.fireworkTimer > 0 ? Math.ceil(r.fireworkTimer) : 0,
     });
   }
+  var hostInput = {l: !!(keys.ArrowLeft || keys.a), r: !!(keys.ArrowRight || keys.d), u: !!(keys.ArrowUp || keys.w), f: !!keys[' ']};
+  var events = MP._events || [];
+  MP._events = [];
   MP.dc.send(JSON.stringify({
     t: 's', seq: MP.seq, ack: MP.lastRemoteInputSeq,
     ps,
+    hi: hostInput,
     as: asteroids.map(a => ({θ: a.theta, φ: a.phi, t: a.tier, vθ: a.vTheta || 0, vφ: a.vPhi || 0})),
-    bs: bullets.map(b => ({id: b.id, θ: b.theta, φ: b.phi, h: b.heading, o: b.owner, fw: b.firework ? 1 : 0})),
     us: powerups.map(p => ({θ: p.theta, φ: p.phi, t: POWERUP_TYPES.indexOf(p.type)})),
     eb: (SHAPE.name === 'EINSTEIN' && SHAPE._bodies) ? SHAPE._bodies.map(function(b) { return {a: b.orbitAngle}; }) : null,
     w: G.wave, sh: SHAPE.name, st: G.status,
     mt: {msg: G.msg, timer: G.msgTimer},
     st2: G.startTimer > 0 ? Math.ceil(G.startTimer) : 0,
     gm: MP.gameMode,
+    ev: events.length > 0 ? events : undefined,
   }));
 }
 
@@ -889,7 +894,6 @@ function syncPowerups(hostPowerups) {
 
 var _clientShapeName = '';
 var _prevAsteroidCount = 0;
-var _prevBulletCount = 0;
 var _prevPowerupCount = 0;
 var _prevWave = 0;
 
@@ -908,42 +912,34 @@ function handleClientMessage(msg) {
       }
     }
 
-    syncAsteroids(msg.as);
+    MP._hostInput = msg.hi || null;
 
-    if (msg.bs) {
-      var hostIds = {};
-      var bi;
-      for (bi = 0; bi < msg.bs.length; bi++) {
-        hostIds[msg.bs[bi].id] = msg.bs[bi];
-      }
-      for (bi = bullets.length - 1; bi >= 0; bi--) {
-        if (bullets[bi].id !== undefined && !hostIds[bullets[bi].id]) {
-          scene.remove(bullets[bi].mesh);
-          bullets.splice(bi, 1);
-        }
-      }
-      for (bi = 0; bi < msg.bs.length; bi++) {
-        var bd = msg.bs[bi];
-        var found = false;
-        for (var bj = 0; bj < bullets.length; bj++) {
-          if (bullets[bj].id === bd.id) { found = true; break; }
-        }
-        if (!found) {
-          var nb = {
-            id: bd.id,
-            theta: bd.θ, phi: bd.φ, heading: bd.h,
-            _hostTheta: bd.θ, _hostPhi: bd.φ,
-            life: BULLET_LIFE,
-            mesh: new THREE.LineSegments(bulletWire, bd.fw ? new THREE.LineBasicMaterial({color: 0xff5e5e, transparent: true, opacity: 1}) : bulletMat),
-            firework: !!bd.fw,
-            owner: bd.o,
-          };
-          bullets.push(nb);
-          scene.add(nb.mesh);
-          placeOriented(nb.mesh, nb);
+    if (msg.ev) {
+      for (var ei = 0; ei < msg.ev.length; ei++) {
+        var ev = msg.ev[ei];
+        if (ev.t === 'ahit') {
+          if (ev.i != null && ev.i < asteroids.length) {
+            var da = asteroids[ev.i];
+            spawnRing(da.theta, da.phi, 0x9ff2ff, {life: 0.35, grow: 26});
+          }
+          Audio.explode();
+        } else if (ev.t === 'shit') {
+          Audio.explode();
+          if (ev.k) {
+            spawnRing(ev.θ || 0, ev.φ || 0, 0xff6b6b, {life: 0.6, grow: 34});
+          } else {
+            spawnRing(ev.θ || 0, ev.φ || 0, 0xff5e5e, {life: 0.3, grow: 20});
+          }
+        } else if (ev.t === 'wc') {
+          Audio.wave();
+        } else if (ev.t === 'pup') {
+          spawnRing(ev.θ || 0, ev.φ || 0, 0x5eff5e, {life: 0.4, grow: 14});
+          Audio.powerup();
         }
       }
     }
+
+    syncAsteroids(msg.as);
 
     syncPowerups(msg.us);
 
@@ -993,11 +989,7 @@ function handleClientMessage(msg) {
     if (msg.gm) MP.gameMode = msg.gm;
     if (msg.mt) { G.msg = msg.mt.msg; G.msgTimer = msg.mt.timer; }
     if (msg.as && msg.as.length < _prevAsteroidCount) { Audio.explode(); }
-    if (msg.bs && msg.bs.length > _prevBulletCount && _prevBulletCount > 0) { Audio.shoot(); }
-    if (msg.us && msg.us.length < _prevPowerupCount) { Audio.powerup(); }
-    if (msg.w > _prevWave && _prevWave > 0) { Audio.wave(); }
     _prevAsteroidCount = msg.as ? msg.as.length : 0;
-    _prevBulletCount = msg.bs ? msg.bs.length : 0;
     _prevPowerupCount = msg.us ? msg.us.length : 0;
     _prevWave = msg.w;
     MP.hudTimer = 0;
@@ -1058,6 +1050,36 @@ function processRemoteInput(dt) {
     fireBulletFrom(rp);
     rp.fireCd = rp.rapidTimer > 0 ? FIRE_COOLDOWN * 0.4 : FIRE_COOLDOWN;
   }
+}
+
+function processHostInput(dt) {
+  if (MP.role !== 'client' || !MP._hostInput) return;
+  var name = 'HOST';
+  if (!MP.remotePlayers[name]) {
+    var ci = Object.keys(MP.remotePlayers).length;
+    var mesh = makeRemoteShipMesh(ci);
+    scene.add(mesh);
+    var hb = makeHealthBar(MP_COLORS[(ci + 1) % MP_COLORS.length]);
+    scene.add(hb);
+    MP.remotePlayers[name] = {
+      name: name, theta: 0, phi: 0.3, vTheta: 0, vPhi: 0, heading: 0.6, bank: 0,
+      targetBank: 0, score: 0, lives: START_LIVES, health: HEALTH_MAX, respawnTimer: 0,
+      invuln: 0, shieldHits: 0, mesh: mesh, fireCd: 0, healthBar: hb,
+      tripleTimer: 0, speedTimer: 0, rapidTimer: 0, fireworkTimer: 0,
+    };
+  }
+  var rp = MP.remotePlayers[name];
+  var inp = MP._hostInput;
+  applyShipPhysics(rp, inp.l, inp.r, inp.u, dt);
+  placeOriented(rp.mesh, rp);
+  rp.fireCd -= dt;
+  if (inp.f && rp.fireCd <= 0) {
+    fireBulletFrom(rp);
+    rp.fireCd = rp.rapidTimer > 0 ? FIRE_COOLDOWN * 0.4 : FIRE_COOLDOWN;
+  }
+  var blink = rp.invuln > 0 && Math.floor(rp.invuln * 8) % 2 === 0;
+  rp.mesh.visible = !blink;
+  if (rp.mesh._shield) rp.mesh._shield.visible = rp.shieldHits > 0 && !blink;
 }
 
 var _lastInputTime = 0;
@@ -1507,6 +1529,7 @@ function spawnAsteroid(tier) {
   };
   asteroids.push(a);
   scene.add(mesh);
+  if (MP.role === 'host') { MP._events.push({t:'as', θ: theta, φ: phi, vθ: a.vTheta, vφ: a.vPhi, tier: tier}); }
   return a;
 }
 
@@ -1663,6 +1686,7 @@ function hitAsteroid(bullet, asteroid) {
   }
   Audio.explode();
   spawnRing(asteroid.theta, asteroid.phi, 0x9ff2ff, {life: 0.35, grow: 26});
+  if (MP.role === 'host') { MP._events.push({t:'ahit', i: asteroids.indexOf(asteroid)}); }
 
   if (bullet.firework) {
     for (let i = 0; i < 20; i++) {
@@ -1709,6 +1733,7 @@ function hitAsteroid(bullet, asteroid) {
     G.shieldHits = 0;
     G.fireworkTimer = 0;
     G.powerupCd = POWERUP_SPAWN_INTERVAL;
+    if (MP.role === 'host') { MP._events.push({t:'wc'}); }
   }
 }
 
@@ -1809,13 +1834,16 @@ function spawnPowerup() {
   mesh.position.copy(_pos);
   scene.add(mesh);
   powerups.push({type, theta, phi, life: POWERUP_LIFETIME, mesh});
+  if (MP.role === 'host') { MP._events.push({t:'ps', θ: theta, φ: phi, ty: POWERUP_TYPES.indexOf(type)}); }
 }
 
 function updatePowerups(dt) {
-  G.powerupCd -= dt;
-  if (G.powerupCd <= 0 && G.status === 'playing') {
-    G.powerupCd = POWERUP_SPAWN_INTERVAL + Math.random() * 3;
-    spawnPowerup();
+  if (MP.role === 'host') {
+    G.powerupCd -= dt;
+    if (G.powerupCd <= 0 && G.status === 'playing') {
+      G.powerupCd = POWERUP_SPAWN_INTERVAL + Math.random() * 3;
+      spawnPowerup();
+    }
   }
 
   for (let i = powerups.length - 1; i >= 0; i--) {
@@ -1834,6 +1862,7 @@ function updatePowerups(dt) {
       Audio.powerup();
       applyPowerup(p.type);
       spawnRing(p.theta, p.phi, 0x5eff5e, {life: 0.4, grow: 14});
+      if (MP.role === 'host') { MP._events.push({t:'pup', θ: p.theta, φ: p.phi}); }
       scene.remove(p.mesh);
       powerups.splice(i, 1);
       continue;
@@ -1846,6 +1875,7 @@ function updatePowerups(dt) {
       if (_tmp.distanceTo(_tmp2) < POWERUP_PICKUP_DIST) {
         applyPowerup(p.type, rp);
         spawnRing(p.theta, p.phi, 0x5eff5e, {life: 0.4, grow: 14});
+        if (MP.role === 'host') { MP._events.push({t:'pup', θ: p.theta, φ: p.phi}); }
         scene.remove(p.mesh);
         powerups.splice(i, 1);
         break;
@@ -2223,7 +2253,9 @@ function update(dt) {
     MP.hudTimer += dt;
     if (MP.hudTimer >= HUD_SYNC_INTERVAL) { updateHudOverlay(); MP.hudTimer = 0; }
     updateFx(dt);
+    processHostInput(dt);
     clientSimulate(dt);
+    handleCollisions();
     return;
   }
 
