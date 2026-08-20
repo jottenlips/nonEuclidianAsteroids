@@ -566,6 +566,7 @@ const joy = { turn: 0, thrust: 0 };
 
 let lastMs = 0;
 var _nextBulletId = 1;
+var _nextAsteroidId = 1;
 
 // ---------------------------------------------------------------------------
 // Math helpers
@@ -818,7 +819,7 @@ function sendHostState() {
     t: 's', seq: MP.seq, ack: MP.lastRemoteInputSeq,
     ps,
     hi: hostInput,
-    as: asteroids.map(a => ({θ: a.theta, φ: a.phi, t: a.tier, vθ: a.vTheta || 0, vφ: a.vPhi || 0})),
+    as: asteroids.map(a => ({id: a.id, θ: a.theta, φ: a.phi, t: a.tier, vθ: a.vTheta || 0, vφ: a.vPhi || 0})),
     us: powerups.map(p => ({θ: p.theta, φ: p.phi, t: POWERUP_TYPES.indexOf(p.type)})),
     eb: (SHAPE.name === 'EINSTEIN' && SHAPE._bodies) ? SHAPE._bodies.map(function(b) { return {a: b.orbitAngle}; }) : null,
     w: G.wave, sh: SHAPE.name, st: G.status,
@@ -838,28 +839,39 @@ function findShapeByName(name) {
 
 function syncAsteroids(hostAsteroids) {
   if (!hostAsteroids) hostAsteroids = [];
-  var i;
-  while (asteroids.length > hostAsteroids.length) {
-    scene.remove(asteroids[asteroids.length - 1].mesh);
-    asteroids.splice(asteroids.length - 1, 1);
+  var i, j, hd, a;
+  var hostIds = {};
+  for (i = 0; i < hostAsteroids.length; i++) {
+    hostIds[hostAsteroids[i].id] = hostAsteroids[i];
+  }
+  for (i = asteroids.length - 1; i >= 0; i--) {
+    if (!hostIds[asteroids[i].id]) {
+      scene.remove(asteroids[i].mesh);
+      asteroids.splice(i, 1);
+    }
   }
   for (i = 0; i < hostAsteroids.length; i++) {
-    var ad = hostAsteroids[i];
-    var tier = ad.t;
-    if (i < asteroids.length) {
-      var a = asteroids[i];
-      a._hostTheta = ad.θ; a._hostPhi = ad.φ;
-      a.vTheta = ad.vθ || 0; a.vPhi = ad.vφ || 0;
-      a.tier = tier; a.radius = SIZES[tier];
-      a.mesh.scale.setScalar(SIZES[tier]);
-    } else {
+    hd = hostAsteroids[i];
+    var found = false;
+    for (j = 0; j < asteroids.length; j++) {
+      if (asteroids[j].id === hd.id) {
+        a = asteroids[j];
+        a._hostTheta = hd.θ; a._hostPhi = hd.φ;
+        a.vTheta = hd.vθ || 0; a.vPhi = hd.vφ || 0;
+        a.tier = hd.t; a.radius = SIZES[hd.t];
+        a.mesh.scale.setScalar(SIZES[hd.t]);
+        found = true;
+        break;
+      }
+    }
+    if (!found) {
       var mesh = makeAsteroidMesh();
-      mesh.scale.setScalar(SIZES[tier]);
-      mesh.material.color.setHex(quadrantColor(ad.θ, ad.φ));
-      surfacePoint(ad.θ, ad.φ, _pos);
+      mesh.scale.setScalar(SIZES[hd.t]);
+      mesh.material.color.setHex(quadrantColor(hd.θ, hd.φ));
+      surfacePoint(hd.θ, hd.φ, _pos);
       mesh.position.copy(_pos);
-      var na = { theta: ad.θ, phi: ad.φ, _hostTheta: ad.θ, _hostPhi: ad.φ,
-        vTheta: ad.vθ || 0, vPhi: ad.vφ || 0, tier: tier, radius: SIZES[tier], mesh: mesh,
+      var na = { id: hd.id, theta: hd.θ, phi: hd.φ, _hostTheta: hd.θ, _hostPhi: hd.φ,
+        vTheta: hd.vθ || 0, vPhi: hd.vφ || 0, tier: hd.t, radius: SIZES[hd.t], mesh: mesh,
         spinAxis: new THREE.Vector3(0,1,0), spinSpeed: 0.5 };
       asteroids.push(na);
       scene.add(mesh);
@@ -919,9 +931,13 @@ function handleClientMessage(msg) {
       for (var ei = 0; ei < msg.ev.length; ei++) {
         var ev = msg.ev[ei];
         if (ev.t === 'ahit') {
-          if (ev.i != null && ev.i < asteroids.length) {
-            var da = asteroids[ev.i];
-            spawnRing(da.theta, da.phi, 0x9ff2ff, {life: 0.35, grow: 26});
+          if (ev.id != null) {
+            for (var ai = 0; ai < asteroids.length; ai++) {
+              if (asteroids[ai].id === ev.id) {
+                spawnRing(asteroids[ai].theta, asteroids[ai].phi, 0x9ff2ff, {life: 0.35, grow: 26});
+                break;
+              }
+            }
           }
           Audio.explode();
         } else if (ev.t === 'shit') {
@@ -1524,6 +1540,7 @@ function spawnAsteroid(tier) {
   mesh.scale.setScalar(SIZES[tier]);
   mesh.material.color.setHex(quadrantColor(theta, phi));
   const a = {
+    id: _nextAsteroidId++,
     theta,
     phi,
     vTheta: (Math.random() * 2 - 1) * 0.055,
@@ -1700,7 +1717,7 @@ function hitAsteroid(bullet, asteroid) {
   }
   Audio.explode();
   spawnRing(asteroid.theta, asteroid.phi, 0x9ff2ff, {life: 0.35, grow: 26});
-  if (MP.role === 'host') { MP._events.push({t:'ahit', i: asteroids.indexOf(asteroid)}); }
+  if (MP.role === 'host') { MP._events.push({t:'ahit', id: asteroid.id}); }
 
   if (bullet.firework) {
     for (let i = 0; i < 20; i++) {
