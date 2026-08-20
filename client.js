@@ -565,6 +565,7 @@ const keys = {};
 const joy = { turn: 0, thrust: 0 };
 
 let lastMs = 0;
+var _nextBulletId = 1;
 
 // ---------------------------------------------------------------------------
 // Math helpers
@@ -812,7 +813,7 @@ function sendHostState() {
     t: 's', seq: MP.seq, ack: MP.lastRemoteInputSeq,
     ps,
     as: asteroids.map(a => ({θ: a.theta, φ: a.phi, t: a.tier, vθ: a.vTheta || 0, vφ: a.vPhi || 0})),
-    bs: bullets.map(b => ({θ: b.theta, φ: b.phi, h: b.heading, o: b.owner, fw: b.firework ? 1 : 0})),
+    bs: bullets.map(b => ({id: b.id, θ: b.theta, φ: b.phi, h: b.heading, o: b.owner, fw: b.firework ? 1 : 0})),
     us: powerups.map(p => ({θ: p.theta, φ: p.phi, t: POWERUP_TYPES.indexOf(p.type)})),
     eb: (SHAPE.name === 'EINSTEIN' && SHAPE._bodies) ? SHAPE._bodies.map(function(b) { return {a: b.orbitAngle}; }) : null,
     w: G.wave, sh: SHAPE.name, st: G.status,
@@ -832,30 +833,26 @@ function findShapeByName(name) {
 function syncAsteroids(hostAsteroids) {
   if (!hostAsteroids) hostAsteroids = [];
   var i;
-  for (i = asteroids.length - 1; i >= hostAsteroids.length; i--) {
-    scene.remove(asteroids[i].mesh);
-    asteroids.splice(i, 1);
+  while (asteroids.length > hostAsteroids.length) {
+    scene.remove(asteroids[asteroids.length - 1].mesh);
+    asteroids.splice(asteroids.length - 1, 1);
   }
   for (i = 0; i < hostAsteroids.length; i++) {
     var ad = hostAsteroids[i];
     var tier = ad.t;
     if (i < asteroids.length) {
       var a = asteroids[i];
-      a._prevTheta = a.theta; a._prevPhi = a.phi;
-      a.theta = ad.θ; a.phi = ad.φ; a.tier = tier;
+      a._hostTheta = ad.θ; a._hostPhi = ad.φ;
       a.vTheta = ad.vθ || 0; a.vPhi = ad.vφ || 0;
-      a.radius = SIZES[tier];
+      a.tier = tier; a.radius = SIZES[tier];
       a.mesh.scale.setScalar(SIZES[tier]);
-      a.mesh.material.color.setHex(quadrantColor(ad.θ, ad.φ));
-      surfacePoint(ad.θ, ad.φ, _pos);
-      a.mesh.position.copy(_pos);
     } else {
       var mesh = makeAsteroidMesh();
       mesh.scale.setScalar(SIZES[tier]);
       mesh.material.color.setHex(quadrantColor(ad.θ, ad.φ));
       surfacePoint(ad.θ, ad.φ, _pos);
       mesh.position.copy(_pos);
-      var na = { theta: ad.θ, phi: ad.φ, _prevTheta: ad.θ, _prevPhi: ad.φ,
+      var na = { theta: ad.θ, phi: ad.φ, _hostTheta: ad.θ, _hostPhi: ad.φ,
         vTheta: ad.vθ || 0, vPhi: ad.vφ || 0, tier: tier, radius: SIZES[tier], mesh: mesh,
         spinAxis: new THREE.Vector3(0,1,0), spinSpeed: 0.5 };
       asteroids.push(na);
@@ -914,25 +911,30 @@ function handleClientMessage(msg) {
     syncAsteroids(msg.as);
 
     if (msg.bs) {
+      var hostIds = {};
       var bi;
-      for (bi = bullets.length - 1; bi >= msg.bs.length; bi--) {
-        scene.remove(bullets[bi].mesh);
-        bullets.splice(bi, 1);
+      for (bi = 0; bi < msg.bs.length; bi++) {
+        hostIds[msg.bs[bi].id] = msg.bs[bi];
+      }
+      for (bi = bullets.length - 1; bi >= 0; bi--) {
+        if (bullets[bi].id !== undefined && !hostIds[bullets[bi].id]) {
+          scene.remove(bullets[bi].mesh);
+          bullets.splice(bi, 1);
+        }
       }
       for (bi = 0; bi < msg.bs.length; bi++) {
         var bd = msg.bs[bi];
-        if (bi < bullets.length) {
-          var b = bullets[bi];
-          b._prevTheta = b.theta; b._prevPhi = b.phi;
-          b.theta = bd.θ; b.phi = bd.φ; b.heading = bd.h;
-          b.owner = bd.o; b.firework = !!bd.fw;
-          b.life = BULLET_LIFE;
-        } else {
+        var found = false;
+        for (var bj = 0; bj < bullets.length; bj++) {
+          if (bullets[bj].id === bd.id) { found = true; break; }
+        }
+        if (!found) {
           var nb = {
+            id: bd.id,
             theta: bd.θ, phi: bd.φ, heading: bd.h,
-            _prevTheta: bd.θ, _prevPhi: bd.φ,
+            _hostTheta: bd.θ, _hostPhi: bd.φ,
             life: BULLET_LIFE,
-            mesh: new THREE.LineSegments(bulletWire, bulletMat),
+            mesh: new THREE.LineSegments(bulletWire, bd.fw ? new THREE.LineBasicMaterial({color: 0xff5e5e, transparent: true, opacity: 1}) : bulletMat),
             firework: !!bd.fw,
             owner: bd.o,
           };
@@ -1521,6 +1523,7 @@ function fireBullet() {
   const isFirework = G.fireworkTimer > 0;
   for (const off of offsets) {
     const b = {
+      id: _nextBulletId++,
       theta: G.theta + Math.sin(G.heading) * 0.05,
       phi: G.phi + Math.cos(G.heading) * 0.05,
       heading: G.heading + off,
@@ -1542,6 +1545,7 @@ function fireBulletFrom(rp) {
   const offsets = rp.tripleTimer > 0 ? [-0.35, 0, 0.35] : [0];
   for (const off of offsets) {
     const b = {
+      id: _nextBulletId++,
       theta: rp.theta + Math.sin(rp.heading) * 0.05,
       phi: rp.phi + Math.cos(rp.heading) * 0.05,
       heading: rp.heading + off,
@@ -1892,29 +1896,39 @@ function updateAsteroids(dt) {
   }
 }
 
-function clientInterpolate(dt) {
-  var lerp = Math.min(1, dt * 10);
-  for (var i = 0; i < bullets.length; i++) {
-    var b = bullets[i];
-    if (b._prevTheta !== undefined) {
-      b.theta = b._prevTheta + (b.theta - b._prevTheta) * lerp;
-      b.phi = b._prevPhi + (b.phi - b._prevPhi) * lerp;
-    }
-    wrapBody(b);
-    placeOriented(b.mesh, b);
-  }
-  for (var i = 0; i < asteroids.length; i++) {
+function clientSimulate(dt) {
+  for (var i = asteroids.length - 1; i >= 0; i--) {
     var a = asteroids[i];
-    if (a._prevTheta !== undefined) {
-      a.theta = a._prevTheta + (a.theta - a._prevTheta) * lerp;
-      a.phi = a._prevPhi + (a.phi - a._prevPhi) * lerp;
-    }
+    a.theta += a.vTheta * dt * SHAPE.speed;
+    a.phi += a.vPhi * dt * SHAPE.speed;
     wrapBody(a);
+    if (a._hostTheta !== undefined) {
+      var corr = Math.min(1, dt * 3);
+      a.theta += wrapAngle(a._hostTheta - a.theta) * corr;
+      a.phi += (a._hostPhi - a.phi) * corr;
+    }
     a.mesh.material.color.setHex(quadrantColor(a.theta, a.phi));
     surfacePoint(a.theta, a.phi, _pos);
     a.mesh.position.copy(_pos);
     _spinQ.setFromAxisAngle(a.spinAxis, a.spinSpeed * dt);
     a.mesh.quaternion.multiply(_spinQ);
+  }
+  for (var i = bullets.length - 1; i >= 0; i--) {
+    var b = bullets[i];
+    b.life -= dt;
+    b.theta += Math.sin(b.heading) * BULLET_SPEED * dt * SHAPE.speed;
+    b.phi += Math.cos(b.heading) * BULLET_SPEED * dt * SHAPE.speed;
+    wrapBody(b);
+    if (b._hostTheta !== undefined) {
+      var corr = Math.min(1, dt * 5);
+      b.theta += wrapAngle(b._hostTheta - b.theta) * corr;
+      b.phi += (b._hostPhi - b.phi) * corr;
+    }
+    placeOriented(b.mesh, b);
+    if (b.life <= 0) {
+      scene.remove(b.mesh);
+      bullets.splice(i, 1);
+    }
   }
   for (var k in MP.remotePlayers) {
     var rp = MP.remotePlayers[k];
@@ -2168,7 +2182,6 @@ function update(dt) {
       var kbLeft = !!(keys.ArrowLeft || keys.a);
       var kbRight = !!(keys.ArrowRight || keys.d);
       var kbUp = !!(keys.ArrowUp || keys.w);
-      var up = kbUp || joy.thrust > 0.12;
 
       sendClientInput();
 
@@ -2188,6 +2201,11 @@ function update(dt) {
         applyShipPhysics(G, kbLeft, kbRight, kbUp, dt);
       }
 
+      if (keys[' '] && G.fireCd <= 0) {
+        fireBullet();
+        G.fireCd = G.rapidTimer > 0 ? FIRE_COOLDOWN / 3 : FIRE_COOLDOWN;
+      }
+
       placeOriented(shipMesh, G);
       if (engineMesh) engineMesh.visible = !!G._engine;
       var blink = G.invuln > 0 && Math.floor(G.invuln * 8) % 2 === 0;
@@ -2205,7 +2223,7 @@ function update(dt) {
     MP.hudTimer += dt;
     if (MP.hudTimer >= HUD_SYNC_INTERVAL) { updateHudOverlay(); MP.hudTimer = 0; }
     updateFx(dt);
-    clientInterpolate(dt);
+    clientSimulate(dt);
     return;
   }
 
@@ -2605,7 +2623,7 @@ function buildHudOverlay() {
   const el = document.createElement('div');
   el.id = 'hud-overlay';
   el.style.cssText =
-    'position:fixed;top:6px;left:50%;transform:translateX(-50%);z-index:120;' +
+    'position:fixed;top:78px;left:50%;transform:translateX(-50%);z-index:120;' +
     'pointer-events:none;display:flex;gap:14px;align-items:center;' +
     'font-family:monospace;color:#eaffff;font-size:12px;letter-spacing:1px;' +
     'background:rgba(3,12,16,0.55);border:1px solid rgba(46,107,122,0.5);' +
