@@ -658,6 +658,13 @@ function makeRemoteShipMesh(colorIdx) {
   for (const e of edges) { pts.push(new THREE.Vector3(e[0],e[1],e[2])); pts.push(new THREE.Vector3(e[3],e[4],e[5])); }
   const group = new THREE.Group();
   group.add(new THREE.LineSegments(pointsToGeo(pts), mat));
+  const sh = new THREE.LineSegments(
+    new THREE.WireframeGeometry(new THREE.IcosahedronGeometry(8, 1)),
+    new THREE.LineBasicMaterial({color: 0x5e9eff, transparent: true, opacity: 0.45})
+  );
+  sh.visible = false;
+  group.add(sh);
+  group._shield = sh;
   return group;
 }
 
@@ -921,6 +928,7 @@ function handleClientMessage(msg) {
         rp.respawnTimer = p.v ? 0 : 999;
         rp.health = p.hp; rp.shieldHits = p.sh;
         rp.mesh.visible = p.v;
+        if (rp.mesh._shield) rp.mesh._shield.visible = p.sh > 0 && p.v;
         if (p.v) placeOriented(rp.mesh, rp);
         if (wasAlive && !p.v) {
           Audio.die();
@@ -1961,16 +1969,22 @@ function handleCollisions() {
         if (_tmp.distanceToSquared(_tmp2) < (SHIP_RADIUS + 0.6) * (SHIP_RADIUS + 0.6)) {
           scene.remove(b.mesh);
           bullets.splice(i, 1);
-          rp.health = (rp.health || HEALTH_MAX) - BULLET_DAMAGE;
-          spawnRing(rp.theta, rp.phi, 0xff5e5e, {life: 0.3, grow: 20});
-          Audio.explode();
-          if (rp.health <= 0) {
-            rp.health = HEALTH_MAX;
-            rp.respawnTimer = 3;
-            rp.mesh.visible = false;
-            rp.vTheta = 0; rp.vPhi = 0;
-            rp.lives -= 1;
-            spawnRing(rp.theta, rp.phi, 0xff6b6b, {life: 0.5, grow: 30});
+          if (rp.shieldHits > 0) {
+            rp.shieldHits--;
+            spawnRing(rp.theta, rp.phi, 0x5e9eff, {life: 0.5, grow: 30});
+            Audio.explode();
+          } else {
+            rp.health = (rp.health || HEALTH_MAX) - BULLET_DAMAGE;
+            spawnRing(rp.theta, rp.phi, 0xff5e5e, {life: 0.3, grow: 20});
+            Audio.explode();
+            if (rp.health <= 0) {
+              rp.health = HEALTH_MAX;
+              rp.respawnTimer = 3;
+              rp.mesh.visible = false;
+              rp.vTheta = 0; rp.vPhi = 0;
+              rp.lives -= 1;
+              spawnRing(rp.theta, rp.phi, 0xff6b6b, {life: 0.5, grow: 30});
+            }
           }
           break;
         }
