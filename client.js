@@ -2739,9 +2739,19 @@ function showJoiningUI(name) {
     '<div style="margin-top:18px;text-align:center;">' +
     '<div style="display:inline-block;width:20px;height:20px;border:2px solid #5eff5e;border-top-color:transparent;border-radius:50%;animation:mp-spin 0.8s linear infinite;"></div></div>' +
     '<style>@keyframes mp-spin{to{transform:rotate(360deg)}}</style>' +
+    '<div id="mp-countdown" style="margin-top:12px;font-size:12px;color:#ffe45e;">Falling back to single player in 10s</div>' +
     '<div style="' + HINT + '">The game starts automatically<br>once the host connects.</div>'
   );
+  var remaining = 10;
+  var countdownEl = null;
+  var interval = setInterval(function() {
+    remaining--;
+    if (remaining <= 0) { clearInterval(interval); return; }
+    if (!countdownEl) countdownEl = document.getElementById('mp-countdown');
+    if (countdownEl) countdownEl.textContent = 'Falling back to single player in ' + remaining + 's';
+  }, 1000);
   setTimeout(function() {
+    clearInterval(interval);
     if (!MP.connected && MP.role === 'client') {
       resetToSinglePlayer();
     }
