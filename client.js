@@ -773,6 +773,7 @@ function sendHostState() {
     eb: (SHAPE.name === 'EINSTEIN' && SHAPE._bodies) ? SHAPE._bodies.map(function(b) { return {a: b.orbitAngle}; }) : null,
     w: G.wave, sh: SHAPE.name, st: G.status,
     mt: {msg: G.msg, timer: G.msgTimer},
+    st2: G.startTimer > 0 ? Math.ceil(G.startTimer) : 0,
     gm: MP.gameMode,
   }));
 }
