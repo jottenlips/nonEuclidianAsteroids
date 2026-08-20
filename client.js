@@ -767,8 +767,8 @@ function sendHostState() {
   }
   MP.dc.send(JSON.stringify({
     t: 's', ps,
-    as: asteroids.map(a => ({θ: a.theta, φ: a.phi, t: a.tier})),
-    bs: bullets.map(b => ({θ: b.theta, φ: b.phi, h: b.heading, o: b.owner})),
+    as: asteroids.map(a => ({θ: a.theta, φ: a.phi, t: a.tier, vθ: a.vTheta || 0, vφ: a.vPhi || 0})),
+    bs: bullets.map(b => ({θ: b.theta, φ: b.phi, h: b.heading, o: b.owner, fw: b.firework ? 1 : 0})),
     us: powerups.map(p => ({θ: p.theta, φ: p.phi, t: POWERUP_TYPES.indexOf(p.type)})),
     eb: (SHAPE.name === 'EINSTEIN' && SHAPE._bodies) ? SHAPE._bodies.map(function(b) { return {a: b.orbitAngle}; }) : null,
     w: G.wave, sh: SHAPE.name, st: G.status,
@@ -785,41 +785,61 @@ function findShapeByName(name) {
 }
 
 function syncAsteroids(hostAsteroids) {
-  for (var i = asteroids.length - 1; i >= 0; i--) {
+  if (!hostAsteroids) hostAsteroids = [];
+  var i;
+  for (i = asteroids.length - 1; i >= hostAsteroids.length; i--) {
     scene.remove(asteroids[i].mesh);
     asteroids.splice(i, 1);
   }
-  if (!hostAsteroids) return;
-  for (var i = 0; i < hostAsteroids.length; i++) {
+  for (i = 0; i < hostAsteroids.length; i++) {
     var ad = hostAsteroids[i];
     var tier = ad.t;
-    var mesh = makeAsteroidMesh();
-    mesh.scale.setScalar(SIZES[tier]);
-    mesh.material.color.setHex(quadrantColor(ad.θ, ad.φ));
-    surfacePoint(ad.θ, ad.φ, _pos);
-    mesh.position.copy(_pos);
-    var a = { theta: ad.θ, phi: ad.φ, tier: tier, radius: SIZES[tier], mesh: mesh,
-      spinAxis: new THREE.Vector3(0,1,0), spinSpeed: 0.5 };
-    asteroids.push(a);
-    scene.add(mesh);
+    if (i < asteroids.length) {
+      var a = asteroids[i];
+      a.theta = ad.θ; a.phi = ad.φ; a.tier = tier;
+      a.vTheta = ad.vθ || 0; a.vPhi = ad.vφ || 0;
+      a.radius = SIZES[tier];
+      a.mesh.scale.setScalar(SIZES[tier]);
+      a.mesh.material.color.setHex(quadrantColor(ad.θ, ad.φ));
+      surfacePoint(ad.θ, ad.φ, _pos);
+      a.mesh.position.copy(_pos);
+    } else {
+      var mesh = makeAsteroidMesh();
+      mesh.scale.setScalar(SIZES[tier]);
+      mesh.material.color.setHex(quadrantColor(ad.θ, ad.φ));
+      surfacePoint(ad.θ, ad.φ, _pos);
+      mesh.position.copy(_pos);
+      var na = { theta: ad.θ, phi: ad.φ, vTheta: ad.vθ || 0, vPhi: ad.vφ || 0, tier: tier, radius: SIZES[tier], mesh: mesh,
+        spinAxis: new THREE.Vector3(0,1,0), spinSpeed: 0.5 };
+      asteroids.push(na);
+      scene.add(mesh);
+    }
   }
 }
 
 function syncPowerups(hostPowerups) {
-  for (var i = powerups.length - 1; i >= 0; i--) {
+  if (!hostPowerups) hostPowerups = [];
+  var i;
+  for (i = powerups.length - 1; i >= hostPowerups.length; i--) {
     scene.remove(powerups[i].mesh);
     powerups.splice(i, 1);
   }
-  if (!hostPowerups) return;
-  for (var i = 0; i < hostPowerups.length; i++) {
+  for (i = 0; i < hostPowerups.length; i++) {
     var pd = hostPowerups[i];
     var type = POWERUP_TYPES[pd.t];
     if (!type) continue;
-    var mesh = makePowerupSprite(type);
-    surfacePoint(pd.θ, pd.φ, _pos);
-    mesh.position.copy(_pos);
-    scene.add(mesh);
-    powerups.push({type: type, theta: pd.θ, phi: pd.φ, life: POWERUP_LIFETIME, mesh: mesh});
+    if (i < powerups.length) {
+      var p = powerups[i];
+      p.type = type; p.theta = pd.θ; p.phi = pd.φ;
+      surfacePoint(pd.θ, pd.φ, _pos);
+      p.mesh.position.copy(_pos);
+    } else {
+      var mesh = makePowerupSprite(type);
+      surfacePoint(pd.θ, pd.φ, _pos);
+      mesh.position.copy(_pos);
+      scene.add(mesh);
+      powerups.push({type: type, theta: pd.θ, phi: pd.φ, life: POWERUP_LIFETIME, mesh: mesh});
+    }
   }
 }
 
@@ -839,23 +859,32 @@ function handleClientMessage(msg) {
 
     syncAsteroids(msg.as);
 
-    for (var i = bullets.length - 1; i >= 0; i--) {
-      scene.remove(bullets[i].mesh);
-      bullets.splice(i, 1);
-    }
     if (msg.bs) {
-      for (var i = 0; i < msg.bs.length; i++) {
-        var bd = msg.bs[i];
-        var b = {
-          theta: bd.θ, phi: bd.φ, heading: bd.h,
-          life: BULLET_LIFE,
-          mesh: new THREE.LineSegments(bulletWire, bulletMat),
-          firework: false,
-          owner: bd.o,
-        };
-        bullets.push(b);
-        scene.add(b.mesh);
-        placeOriented(b.mesh, b);
+      var bi;
+      for (bi = bullets.length - 1; bi >= msg.bs.length; bi--) {
+        scene.remove(bullets[bi].mesh);
+        bullets.splice(bi, 1);
+      }
+      for (bi = 0; bi < msg.bs.length; bi++) {
+        var bd = msg.bs[bi];
+        if (bi < bullets.length) {
+          var b = bullets[bi];
+          b.theta = bd.θ; b.phi = bd.φ; b.heading = bd.h;
+          b.owner = bd.o; b.firework = !!bd.fw;
+          b.life = BULLET_LIFE;
+          placeOriented(b.mesh, b);
+        } else {
+          var nb = {
+            theta: bd.θ, phi: bd.φ, heading: bd.h,
+            life: BULLET_LIFE,
+            mesh: new THREE.LineSegments(bulletWire, bulletMat),
+            firework: !!bd.fw,
+            owner: bd.o,
+          };
+          bullets.push(nb);
+          scene.add(nb.mesh);
+          placeOriented(nb.mesh, nb);
+        }
       }
     }
 
@@ -1737,6 +1766,27 @@ function updateAsteroids(dt) {
   }
 }
 
+function clientInterpolate(dt) {
+  for (var i = 0; i < bullets.length; i++) {
+    var b = bullets[i];
+    b.theta += Math.sin(b.heading) * BULLET_SPEED * dt * SHAPE.speed;
+    b.phi += Math.cos(b.heading) * BULLET_SPEED * dt * SHAPE.speed;
+    wrapBody(b);
+    placeOriented(b.mesh, b);
+  }
+  for (var i = 0; i < asteroids.length; i++) {
+    var a = asteroids[i];
+    a.theta += a.vTheta * dt * SHAPE.speed;
+    a.phi += a.vPhi * dt * SHAPE.speed;
+    wrapBody(a);
+    a.mesh.material.color.setHex(quadrantColor(a.theta, a.phi));
+    surfacePoint(a.theta, a.phi, _pos);
+    a.mesh.position.copy(_pos);
+    _spinQ.setFromAxisAngle(a.spinAxis, a.spinSpeed * dt);
+    a.mesh.quaternion.multiply(_spinQ);
+  }
+}
+
 function updateEinsteinMeshPositions() {
   if (SHAPE.name !== 'EINSTEIN' || !einsteinGroup) return;
   const s = SHAPE;
@@ -1994,6 +2044,7 @@ function update(dt) {
     }
     updateHealthBars();
     updateHudOverlay();
+    clientInterpolate(dt);
     return;
   }
 
