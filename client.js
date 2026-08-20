@@ -1460,7 +1460,9 @@ function updateHealthBar(bar, health) {
   if (pct > 0.6) bar._fillMat.color.setHex(0x5eff5e);
   else if (pct > 0.3) bar._fillMat.color.setHex(0xffe45e);
   else bar._fillMat.color.setHex(0xff5e5e);
-  bar.visible = pct < 1;
+  bar.visible = true;
+  bar.children[0].material.opacity = pct >= 1 ? 0.15 : 0.6;
+  bar.children[1].material.opacity = pct >= 1 ? 0.3 : 0.9;
 }
 
 var hostHealthBar;
@@ -1470,6 +1472,15 @@ function createHostHealthBar() {
 }
 
 function updateHealthBars() {
+  var hasMultiple = MP.role && Object.keys(MP.remotePlayers).length > 0;
+  if (!hasMultiple) {
+    if (hostHealthBar) hostHealthBar.visible = false;
+    for (var k in MP.remotePlayers) {
+      var rp = MP.remotePlayers[k];
+      if (rp.healthBar) rp.healthBar.visible = false;
+    }
+    return;
+  }
   if (MP.role) {
     var shipAlive = G.respawnTimer <= 0;
     if (hostHealthBar) {
