@@ -804,6 +804,7 @@ function sendHostState() {
       n: r.name, θ: r.theta, φ: r.phi, h: r.heading, b: r.bank,
       s: r.score || 0, l: r.lives != null ? r.lives : START_LIVES, v: r.respawnTimer <= 0,
       e: false, sh: r.shieldHits || 0, hp: r.health != null ? r.health : HEALTH_MAX,
+      vt: r.vTheta || 0, vp: r.vPhi || 0,
       pt: r.tripleTimer > 0 ? Math.ceil(r.tripleTimer) : 0,
       ps2: r.speedTimer > 0 ? Math.ceil(r.speedTimer) : 0,
       pr: r.rapidTimer > 0 ? Math.ceil(r.rapidTimer) : 0,
@@ -973,6 +974,10 @@ function handleClientMessage(msg) {
         rp.score = p.s; rp.lives = p.l;
         rp.respawnTimer = p.v ? 0 : 999;
         rp.health = p.hp; rp.shieldHits = p.sh;
+        if (p.pt !== undefined) rp.tripleTimer = p.pt;
+        if (p.ps2 !== undefined) rp.speedTimer = p.ps2;
+        if (p.pr !== undefined) rp.rapidTimer = p.pr;
+        if (p.pw !== undefined) rp.fireworkTimer = p.pw;
         rp.mesh.visible = p.v;
         if (rp.mesh._shield) rp.mesh._shield.visible = p.sh > 0 && p.v;
         if (p.v && wasAlive) placeOriented(rp.mesh, rp);
@@ -1003,7 +1008,7 @@ function ensureRemotePlayer(p) {
   scene.add(mesh);
   var hb = makeHealthBar(MP_COLORS[(ci + 1) % MP_COLORS.length]);
   scene.add(hb);
-  MP.remotePlayers[p.n] = {name: p.n, theta: p.θ, phi: p.φ, heading: p.h, bank: p.b, prevTheta: p.θ, prevPhi: p.φ, prevHeading: p.h, prevBank: p.b, score: p.s, lives: p.l, health: p.hp || HEALTH_MAX, respawnTimer: p.v ? 0 : 999, shieldHits: p.sh || 0, mesh, healthBar: hb};
+  MP.remotePlayers[p.n] = {name: p.n, theta: p.θ, phi: p.φ, heading: p.h, bank: p.b, vTheta: 0, vPhi: 0, prevTheta: p.θ, prevPhi: p.φ, prevHeading: p.h, prevBank: p.b, score: p.s, lives: p.l, health: p.hp || HEALTH_MAX, respawnTimer: p.v ? 0 : 999, shieldHits: p.sh || 0, mesh, healthBar: hb, tripleTimer: 0, speedTimer: 0, rapidTimer: 0, fireworkTimer: 0, fireCd: 0, invuln: p.v ? 0 : INVULN_TIME, targetBank: 0};
   mesh.visible = !!p.v;
   placeOriented(mesh, {theta: p.θ, phi: p.φ, heading: p.h, bank: p.b});
 }
@@ -1054,32 +1059,18 @@ function processRemoteInput(dt) {
 
 function processHostInput(dt) {
   if (MP.role !== 'client' || !MP._hostInput) return;
-  var name = 'HOST';
-  if (!MP.remotePlayers[name]) {
-    var ci = Object.keys(MP.remotePlayers).length;
-    var mesh = makeRemoteShipMesh(ci);
-    scene.add(mesh);
-    var hb = makeHealthBar(MP_COLORS[(ci + 1) % MP_COLORS.length]);
-    scene.add(hb);
-    MP.remotePlayers[name] = {
-      name: name, theta: 0, phi: 0.3, vTheta: 0, vPhi: 0, heading: 0.6, bank: 0,
-      targetBank: 0, score: 0, lives: START_LIVES, health: HEALTH_MAX, respawnTimer: 0,
-      invuln: 0, shieldHits: 0, mesh: mesh, fireCd: 0, healthBar: hb,
-      tripleTimer: 0, speedTimer: 0, rapidTimer: 0, fireworkTimer: 0,
-    };
+  var rp = null;
+  for (var k in MP.remotePlayers) {
+    rp = MP.remotePlayers[k]; break;
   }
-  var rp = MP.remotePlayers[name];
+  if (!rp) return;
   var inp = MP._hostInput;
-  applyShipPhysics(rp, inp.l, inp.r, inp.u, dt);
-  placeOriented(rp.mesh, rp);
   rp.fireCd -= dt;
-  if (inp.f && rp.fireCd <= 0) {
+  if (inp.f && !MP._hostFirePrev && rp.fireCd <= 0) {
     fireBulletFrom(rp);
     rp.fireCd = rp.rapidTimer > 0 ? FIRE_COOLDOWN * 0.4 : FIRE_COOLDOWN;
   }
-  var blink = rp.invuln > 0 && Math.floor(rp.invuln * 8) % 2 === 0;
-  rp.mesh.visible = !blink;
-  if (rp.mesh._shield) rp.mesh._shield.visible = rp.shieldHits > 0 && !blink;
+  MP._hostFirePrev = !!inp.f;
 }
 
 var _lastInputTime = 0;
@@ -1964,10 +1955,10 @@ function clientSimulate(dt) {
     var rp = MP.remotePlayers[k];
     if (!rp.mesh.visible || rp.respawnTimer > 0) continue;
     if (rp.prevTheta !== undefined) {
-      rp.prevTheta += (rp.theta - rp.prevTheta) * Math.min(1, dt * 10);
-      rp.prevPhi += (rp.phi - rp.prevPhi) * Math.min(1, dt * 10);
-      rp.prevHeading += (rp.heading - rp.prevHeading) * Math.min(1, dt * 10);
-      rp.prevBank += (rp.bank - rp.prevBank) * Math.min(1, dt * 10);
+      rp.prevTheta += (rp.theta - rp.prevTheta) * Math.min(1, dt * 12);
+      rp.prevPhi += (rp.phi - rp.prevPhi) * Math.min(1, dt * 12);
+      rp.prevHeading += (rp.heading - rp.prevHeading) * Math.min(1, dt * 12);
+      rp.prevBank += (rp.bank - rp.prevBank) * Math.min(1, dt * 12);
       rp._interp = {theta: rp.prevTheta, phi: rp.prevPhi, heading: rp.prevHeading, bank: rp.prevBank};
       placeOriented(rp.mesh, rp._interp);
     }
