@@ -936,6 +936,27 @@ function handleClientMessage(msg) {
         } else if (ev.t === 'pup') {
           spawnRing(ev.θ || 0, ev.φ || 0, 0x5eff5e, {life: 0.4, grow: 14});
           Audio.powerup();
+        } else if (ev.t === 'hf') {
+          var hRp = null;
+          for (var hk in MP.remotePlayers) { hRp = MP.remotePlayers[hk]; break; }
+          if (hRp) {
+            var hOffs = ev.tr ? [-0.35, 0, 0.35] : [0];
+            for (var hi2 = 0; hi2 < hOffs.length; hi2++) {
+              var hb = {
+                theta: ev.θ + Math.sin(ev.h) * 0.05,
+                phi: ev.φ + Math.cos(ev.h) * 0.05,
+                heading: ev.h + hOffs[hi2],
+                life: BULLET_LIFE,
+                mesh: new THREE.LineSegments(bulletWire, ev.fw ? new THREE.LineBasicMaterial({color: 0xff5e5e, transparent: true, opacity: 1}) : bulletMat),
+                firework: !!ev.fw,
+                owner: hRp.name,
+              };
+              bullets.push(hb);
+              scene.add(hb.mesh);
+              placeOriented(hb.mesh, hb);
+            }
+            Audio.shoot();
+          }
         }
       }
     }
@@ -1066,11 +1087,10 @@ function processHostInput(dt) {
   if (!rp) return;
   var inp = MP._hostInput;
   rp.fireCd -= dt;
-  if (inp.f && !MP._hostFirePrev && rp.fireCd <= 0) {
+  if (inp.f && rp.fireCd <= 0) {
     fireBulletFrom(rp);
     rp.fireCd = rp.rapidTimer > 0 ? FIRE_COOLDOWN * 0.4 : FIRE_COOLDOWN;
   }
-  MP._hostFirePrev = !!inp.f;
 }
 
 var _lastInputTime = 0;
@@ -1535,6 +1555,9 @@ function fireBullet() {
 
   const offsets = G.tripleTimer > 0 ? [-0.35, 0, 0.35] : [0];
   const isFirework = G.fireworkTimer > 0;
+  if (MP.role === 'host') {
+    MP._events.push({t:'hf', θ: G.theta, φ: G.phi, h: G.heading, fw: isFirework ? 1 : 0, tr: offsets.length > 1 ? 1 : 0});
+  }
   for (const off of offsets) {
     const b = {
       id: _nextBulletId++,
@@ -2244,9 +2267,7 @@ function update(dt) {
     MP.hudTimer += dt;
     if (MP.hudTimer >= HUD_SYNC_INTERVAL) { updateHudOverlay(); MP.hudTimer = 0; }
     updateFx(dt);
-    processHostInput(dt);
     clientSimulate(dt);
-    handleCollisions();
     return;
   }
 
